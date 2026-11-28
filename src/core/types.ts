@@ -108,6 +108,12 @@ export interface GateConfig {
   fail_on_circuit_breaker: boolean;
 }
 
+export interface DashboardConfig {
+  show_footer: boolean;
+}
+
+export type DistillTarget = "review-md" | "claude-md" | "cursor-rules";
+
 export interface TruceConfig {
   max_rounds: number;
   max_thread_replies: number;
@@ -117,6 +123,7 @@ export interface TruceConfig {
   defer: DeferConfig;
   circuit_breaker: CircuitBreakerConfig;
   gate: GateConfig;
+  dashboard: DashboardConfig;
 }
 
 export interface ClassifiedThread {

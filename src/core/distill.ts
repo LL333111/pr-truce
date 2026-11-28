@@ -1,4 +1,9 @@
-import type { DistillReport, DistilledRule, PullRequestSnapshot } from "./types.js";
+import type {
+  DistillReport,
+  DistillTarget,
+  DistilledRule,
+  PullRequestSnapshot,
+} from "./types.js";
 import { extractSummary } from "./classifier.js";
 
 interface RulePattern {
@@ -170,22 +175,62 @@ export function distillRulesFromPrs(
 }
 
 /**
- * Renders distilled rules into a drop-in `REVIEW.md` (also compatible with `CLAUDE.md` / `AGENTS.md`).
+ * Renders distilled rules into a drop-in `REVIEW.md`, `CLAUDE.md`, or `.cursor/rules/*.mdc` file.
  */
-export function renderReviewMarkdown(report: DistillReport): string {
-  const lines: string[] = [
-    `# REVIEW.md — Distilled Team Rules for \`${report.repository}\``,
-    "",
+export function renderReviewMarkdown(
+  report: DistillReport,
+  target: DistillTarget = "review-md",
+): string {
+  const lines: string[] = [];
+
+  if (target === "cursor-rules") {
+    lines.push("---");
+    lines.push(
+      `description: PR review & convergence rules auto-distilled from ${report.repository} by pr-truce`,
+    );
+    lines.push("globs:");
+    lines.push("alwaysApply: true");
+    lines.push("---");
+    lines.push("");
+    lines.push(`# PR Review Rules — \`${report.repository}\``);
+  } else if (target === "claude-md") {
+    lines.push(`# CLAUDE.md — Review & Convergence Rules for \`${report.repository}\``);
+  } else {
+    lines.push(`# REVIEW.md — Distilled Team Rules for \`${report.repository}\``);
+  }
+
+  lines.push("");
+  lines.push(
     `> Auto-distilled by **pr-truce** from **${report.commentsScanned}** review comments across **${report.prsAnalyzed}** PRs.`,
-    "> Both human reviewers and AI agents (Claude Code, Cursor, CodeRabbit, Copilot) should follow these rules to avoid repeated PR ping-pong.",
-    "",
-    "## Convergence Ground Rules",
-    "",
+  );
+
+  if (target === "claude-md") {
+    lines.push(
+      "> When authoring or reviewing PRs in this repo, follow these rules before opening a PR so reviews converge in 1–2 rounds.",
+    );
+  } else if (target === "cursor-rules") {
+    lines.push(
+      "> Apply these historical PR review lessons automatically when editing code or reviewing diffs in this repository.",
+    );
+  } else {
+    lines.push(
+      "> Both human reviewers and AI agents (Claude Code, Cursor, CodeRabbit, Copilot) should follow these rules to avoid repeated PR ping-pong.",
+    );
+  }
+
+  lines.push("");
+  lines.push("## Convergence Ground Rules");
+  lines.push("");
+  lines.push(
     "- **Signal over noise:** Only block a PR for bugs, security/data risks, or violations of the team rules below.",
+  );
+  lines.push(
     "- **No nit-blocking:** Prefix stylistic preferences with `nit:` or `(non-blocking)` — never hold up a merge over nits.",
+  );
+  lines.push(
     "- **Lock Round 1:** Surface all major feedback in Round 1; defer new Round 2+ improvement ideas with `/defer`.",
-    "",
-  ];
+  );
+  lines.push("");
 
   if (report.rules.length === 0) {
     lines.push("_No recurring patterns crossed the minimum occurrence threshold yet._");

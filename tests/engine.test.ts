@@ -255,5 +255,11 @@ describe("evaluateConvergence", () => {
     const state = evaluateConvergence(pr, mergeConfig());
     expect(state.attention.waitingOn).toBe("reviewer");
     expect(state.attention.actors).toContain("bob");
+
+    const withFooter = renderDashboard(state, mergeConfig({ dashboard: { show_footer: true } }));
+    expect(withFooter).toContain("Powered by");
+
+    const withoutFooter = renderDashboard(state, mergeConfig({ dashboard: { show_footer: false } }));
+    expect(withoutFooter).not.toContain("Powered by");
   });
 });

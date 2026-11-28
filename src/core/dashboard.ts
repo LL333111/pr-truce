@@ -156,5 +156,12 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
   lines.push("");
   lines.push("</details>");
 
+  if (config.dashboard.show_footer) {
+    lines.push("");
+    lines.push(
+      '<sub>🛡️ Powered by <a href="https://github.com/LL333111/pr-truce">PR Truce</a> · End 12-round PR ping-pong</sub>',
+    );
+  }
+
   return lines.join("\n");
 }

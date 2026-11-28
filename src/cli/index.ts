@@ -1,5 +1,6 @@
 import { execSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import {
   DEFAULT_CONFIG,
   distillRulesFromPrs,
@@ -7,10 +8,14 @@ import {
   generateAuditReport,
   mergeConfig,
   renderAuditMarkdown,
+  renderAuditSvg,
   renderAuditTerminal,
+  renderConfigTemplate,
   renderDashboard,
   renderReviewMarkdown,
+  renderWorkflowTemplate,
 } from "../core/index.js";
+import type { DistillTarget } from "../core/index.js";
 import { GitHubClient } from "../github/client.js";
 import { buildDemoPullRequests } from "./demo-data.js";
 
@@ -20,21 +25,36 @@ function printHelp(): void {
 
 Usage:
   pr-truce audit <owner/repo> [options]     Diagnose PR review ping-pong in a GitHub repo
-  pr-truce distill <owner/repo> [options]   Distill recurring PR review comments into REVIEW.md
-  pr-truce demo                             Run an instant offline showcase (audit + dashboard + distill)
+  pr-truce distill <owner/repo> [options]   Distill recurring PR review comments into team rules
+  pr-truce init [options]                   Scaffold .github/workflows/pr-truce.yml & config
+  pr-truce demo [options]                   Run an instant offline showcase (audit + dashboard + distill)
 
 Audit Options:
   --limit <n>          Number of recent PRs to analyze (default: 30)
   --max-rounds <n>     Ping-pong threshold in rounds (default: 3)
-  --format <type>      Output format: terminal | markdown | json (default: terminal)
+  --format <type>      Output format: terminal | markdown | svg | json (default: terminal)
+  --theme <mode>       SVG card theme: dark | light (default: dark)
   --out <file>         Save report to a file
   --no-color           Disable ANSI colors in terminal output
 
 Distill Options:
   --limit <n>          Number of recent PRs to scan (default: 50)
   --min-occurrences <n> Minimum times a pattern must appear (default: 2)
+  --target <format>    Target format: review-md | claude-md | cursor-rules (default: review-md)
   --include-bots       Include AI/bot comments when distilling rules
-  --out <file>         Write generated REVIEW.md to a file
+  --out <file>         Write generated rules file to disk
+
+Init Options:
+  --dir <path>         Target repository directory (default: current directory)
+  --max-rounds <n>     Circuit breaker threshold in rounds (default: 3)
+  --ref <tag>          GitHub Action version tag (default: v0.1.0)
+  --force              Overwrite existing workflow/config files
+
+Demo Options:
+  --format <type>      terminal | svg (default: terminal)
+  --theme <mode>       dark | light (for --format svg)
+  --out <file>         Save demo SVG output to a file
+  --no-color           Disable ANSI colors in terminal output
 
 Auth:
   Uses GITHUB_TOKEN, GH_TOKEN, or \`gh auth token\` automatically.
@@ -112,6 +132,7 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   const limit = Number.parseInt(String(flags.limit ?? "30"), 10) || 30;
   const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
   const format = String(flags.format ?? "terminal").toLowerCase();
+  const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const outFile = typeof flags.out === "string" ? flags.out : undefined;
 
@@ -132,6 +153,8 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   let output: string;
   if (format === "markdown" || format === "md") {
     output = renderAuditMarkdown(report);
+  } else if (format === "svg") {
+    output = renderAuditSvg(report, { theme });
   } else if (format === "json") {
     output = JSON.stringify(report, null, 2);
   } else {
@@ -139,6 +162,7 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   }
 
   if (outFile) {
+    mkdirSync(dirname(resolve(outFile)), { recursive: true });
     writeFileSync(outFile, output, "utf8");
     console.error(`✅ Saved audit report to ${outFile}`);
   } else {
@@ -146,11 +170,21 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   }
 }
 
+function parseDistillTarget(raw: unknown): DistillTarget {
+  const normalized = String(raw ?? "review-md").toLowerCase().trim();
+  if (normalized === "claude-md" || normalized === "claude") return "claude-md";
+  if (normalized === "cursor-rules" || normalized === "cursor" || normalized === "mdc") {
+    return "cursor-rules";
+  }
+  return "review-md";
+}
+
 async function runDistill(target: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
   const { owner, repo } = parseRepoSlug(target);
   const limit = Number.parseInt(String(flags.limit ?? "50"), 10) || 50;
   const minOccurrences = Number.parseInt(String(flags["min-occurrences"] ?? "2"), 10) || 2;
   const includeBots = flags["include-bots"] === true;
+  const distillTarget = parseDistillTarget(flags.target);
   const outFile = typeof flags.out === "string" ? flags.out : undefined;
 
   const token = resolveToken();
@@ -159,9 +193,10 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
 
   const prs = await client.fetchRecentPullRequests(owner, repo, limit);
   const report = distillRulesFromPrs(`${owner}/${repo}`, prs, { minOccurrences, includeBots });
-  const markdown = renderReviewMarkdown(report);
+  const markdown = renderReviewMarkdown(report, distillTarget);
 
   if (outFile) {
+    mkdirSync(dirname(resolve(outFile)), { recursive: true });
     writeFileSync(outFile, markdown, "utf8");
     console.error(`✅ Distilled ${report.rules.length} recurring rule(s) into ${outFile}`);
   } else {
@@ -169,13 +204,70 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
   }
 }
 
+function runInit(flags: Record<string, string | boolean>): void {
+  const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
+  const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
+  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.1.0";
+  const force = flags.force === true;
+
+  const files = [
+    {
+      relPath: ".github/workflows/pr-truce.yml",
+      content: renderWorkflowTemplate({ actionRef, maxRounds }),
+    },
+    {
+      relPath: ".github/pr-truce.yml",
+      content: renderConfigTemplate({ actionRef, maxRounds }),
+    },
+  ];
+
+  let written = 0;
+  for (const file of files) {
+    const absPath = join(targetDir, file.relPath);
+    if (existsSync(absPath) && !force) {
+      console.log(`⏭️  Skipped ${file.relPath} (already exists — pass --force to overwrite)`);
+      continue;
+    }
+    mkdirSync(dirname(absPath), { recursive: true });
+    writeFileSync(absPath, file.content, "utf8");
+    console.log(`✅ Created ${file.relPath}`);
+    written += 1;
+  }
+
+  console.log("");
+  if (written > 0) {
+    console.log("🛡️  PR Truce initialized! Next 2 steps:");
+  } else {
+    console.log("🛡️  PR Truce files already present. Remember these 2 GitHub settings:");
+  }
+  console.log("  1. Commit and push `.github/workflows/pr-truce.yml` and `.github/pr-truce.yml`.");
+  console.log(
+    "  2. In GitHub → Settings → Branches → Branch protection rules, require status check `PR Truce Gate`.",
+  );
+}
+
 function runDemo(flags: Record<string, string | boolean>): void {
+  const format = String(flags.format ?? "terminal").toLowerCase();
+  const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
+  const outFile = typeof flags.out === "string" ? flags.out : undefined;
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const prs = buildDemoPullRequests();
   const config = DEFAULT_CONFIG;
 
+  const auditReport = generateAuditReport("acme/payments-api", prs, config);
+  if (format === "svg") {
+    const svg = renderAuditSvg(auditReport, { theme });
+    if (outFile) {
+      mkdirSync(dirname(resolve(outFile)), { recursive: true });
+      writeFileSync(outFile, svg, "utf8");
+      console.error(`✅ Saved demo audit SVG card to ${outFile}`);
+    } else {
+      console.log(svg);
+    }
+    return;
+  }
+
   // 1. Audit Report
-  const auditReport = generateAuditReport("acme/payments-api (demo)", prs, config);
   console.log(renderAuditTerminal(auditReport, useColor));
 
   // 2. Live Sticky PR Dashboard for PR #412 (the tripped circuit-breaker PR)
@@ -187,7 +279,7 @@ function runDemo(flags: Record<string, string | boolean>): void {
   console.log(renderDashboard(state, config));
 
   // 3. Distilled REVIEW.md preview
-  const distilled = distillRulesFromPrs("acme/payments-api (demo)", prs, { minOccurrences: 2 });
+  const distilled = distillRulesFromPrs("acme/payments-api", prs, { minOccurrences: 2 });
   console.log("═".repeat(72));
   console.log(`🧪 Sample Distilled REVIEW.md (${distilled.rules.length} recurring rules extracted)`);
   console.log("═".repeat(72));
@@ -203,6 +295,9 @@ async function main(): Promise<void> {
       break;
     case "distill":
       await runDistill(target, flags);
+      break;
+    case "init":
+      runInit(flags);
       break;
     case "demo":
       runDemo(flags);

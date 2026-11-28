@@ -6,3 +6,4 @@ export * from "./engine.js";
 export * from "./dashboard.js";
 export * from "./audit.js";
 export * from "./distill.js";
+export * from "./templates.js";

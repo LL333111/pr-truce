@@ -17,6 +17,8 @@ classification:
     - issue
     - bug
     - security
+    - important
+    - critical
     - must
     - p0
     - p1
@@ -31,6 +33,8 @@ classification:
     - optional
     - fyi
     - minor
+    - p2
+    - p3
 
 ai_bot_policy:
   enabled: true
@@ -42,10 +46,13 @@ ai_bot_policy:
     - coderabbitai[bot]
     - cursor[bot]
     - copilot-pull-request-reviewer[bot]
+    - chatgpt-codex-connector[bot]
+    - openai-codex[bot]
     - qodo-merge-pro[bot]
     - greptile-apps[bot]
     - claude[bot]
     - sourcery-ai[bot]
+    - github-code-quality[bot]
 
 defer:
   enabled: true
@@ -61,3 +68,6 @@ circuit_breaker:
 gate:
   check_name: "PR Truce Gate"
   fail_on_circuit_breaker: false
+
+dashboard:
+  show_footer: true

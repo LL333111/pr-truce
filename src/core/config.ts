@@ -64,6 +64,9 @@ export const DEFAULT_CONFIG: TruceConfig = {
     check_name: "PR Truce Gate",
     fail_on_circuit_breaker: false,
   },
+  dashboard: {
+    show_footer: true,
+  },
 };
 
 export type DeepPartial<T> = {
@@ -149,6 +152,9 @@ export function mergeConfig(partial?: DeepPartial<TruceConfig> | null): TruceCon
         input.gate?.fail_on_circuit_breaker,
         DEFAULT_CONFIG.gate.fail_on_circuit_breaker,
       ),
+    },
+    dashboard: {
+      show_footer: asBoolean(input.dashboard?.show_footer, DEFAULT_CONFIG.dashboard.show_footer),
     },
   };
 }

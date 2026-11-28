@@ -7364,7 +7364,8 @@ var require_dist = __commonJS({
 
 // src/cli/index.ts
 import { execSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 // src/core/config.ts
 var import_yaml = __toESM(require_dist(), 1);
@@ -7430,6 +7431,9 @@ var DEFAULT_CONFIG = {
   gate: {
     check_name: "PR Truce Gate",
     fail_on_circuit_breaker: false
+  },
+  dashboard: {
+    show_footer: true
   }
 };
 function asNumber(value, fallback, min = 1) {
@@ -7499,6 +7503,9 @@ function mergeConfig(partial) {
         input.gate?.fail_on_circuit_breaker,
         DEFAULT_CONFIG.gate.fail_on_circuit_breaker
       )
+    },
+    dashboard: {
+      show_footer: asBoolean(input.dashboard?.show_footer, DEFAULT_CONFIG.dashboard.show_footer)
     }
   };
 }
@@ -8147,6 +8154,12 @@ function renderDashboard(state, config) {
   lines.push("| `/truce` | PR comment | Refreshes this convergence dashboard |");
   lines.push("");
   lines.push("</details>");
+  if (config.dashboard.show_footer) {
+    lines.push("");
+    lines.push(
+      '<sub>\u{1F6E1}\uFE0F Powered by <a href="https://github.com/LL333111/pr-truce">PR Truce</a> \xB7 End 12-round PR ping-pong</sub>'
+    );
+  }
   return lines.join("\n");
 }
 
@@ -8327,6 +8340,155 @@ function renderAuditMarkdown(report) {
   );
   return lines.join("\n");
 }
+function escapeXml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function truncateText(text, maxLen) {
+  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}\u2026` : text;
+}
+function renderAuditSvg(report, options = {}) {
+  const isLight = options.theme === "light";
+  const palette = isLight ? {
+    bg: "#ffffff",
+    cardBg: "#f6f8fa",
+    border: "#d0d7de",
+    text: "#1f2328",
+    muted: "#656d76",
+    track: "#eaeef2",
+    accent: "#0969da",
+    red: "#cf222e",
+    redBg: "#ffebe9",
+    amber: "#9a6700",
+    amberBg: "#fff8c5",
+    green: "#1a7f37",
+    greenBg: "#dafbe1",
+    cyan: "#0550ae",
+    purple: "#8250df",
+    pillBg: "#eaeef2"
+  } : {
+    bg: "#0d1117",
+    cardBg: "#161b22",
+    border: "#30363d",
+    text: "#e6edf3",
+    muted: "#8b949e",
+    track: "#21262d",
+    accent: "#58a6ff",
+    red: "#f85149",
+    redBg: "#3d1a1d",
+    amber: "#d29922",
+    amberBg: "#342811",
+    green: "#3fb950",
+    greenBg: "#122f1d",
+    cyan: "#39c5cf",
+    purple: "#a371f7",
+    pillBg: "#21262d"
+  };
+  const offenders = report.worstOffenders.slice(0, 4);
+  const offendersHeight = offenders.length > 0 ? 52 + offenders.length * 34 : 0;
+  const width = 840;
+  const height = 352 + offendersHeight;
+  const rateColor = report.pingPongRatePct >= 25 ? palette.red : report.pingPongRatePct >= 10 ? palette.amber : palette.green;
+  const rateBg = report.pingPongRatePct >= 25 ? palette.redBg : report.pingPongRatePct >= 10 ? palette.amberBg : palette.greenBg;
+  const healthLabel = report.pingPongRatePct >= 25 ? "HIGH PING-PONG" : report.pingPongRatePct >= 10 ? "MODERATE LOOPING" : "HEALTHY CONVERGENCE";
+  const breakdownRows = [
+    { label: "Round 2+ Scope Creep", pct: report.scopeCreepPct, color: palette.amber },
+    { label: "Non-Blocking / Nits", pct: report.nonBlockingPct, color: palette.cyan },
+    { label: "4+ Reply Ping-Pong", pct: report.pingPongThreadPct, color: palette.red },
+    { label: "AI Bot Comments", pct: report.aiBotThreadPct, color: palette.purple }
+  ];
+  const barMaxWidth = 420;
+  const breakdownSvg = breakdownRows.map((row, idx) => {
+    const y = 224 + idx * 28;
+    const fillW = Math.max(row.pct > 0 ? 4 : 0, Math.round(Math.min(100, row.pct) / 100 * barMaxWidth));
+    return `
+    <text x="44" y="${y + 12}" fill="${palette.text}" font-size="13" font-weight="500">${escapeXml(row.label)}</text>
+    <rect x="228" y="${y}" width="${barMaxWidth}" height="14" rx="7" fill="${palette.track}" />
+    <rect x="228" y="${y}" width="${fillW}" height="14" rx="7" fill="${row.color}" />
+    <text x="796" y="${y + 12}" text-anchor="end" fill="${palette.muted}" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${row.pct.toFixed(1)}%</text>`;
+  }).join("");
+  const offendersSvg = offenders.length > 0 ? `
+  <text x="32" y="366" fill="${palette.text}" font-size="14" font-weight="600">Worst Ping-Pong PRs</text>
+  <rect x="32" y="378" width="776" height="${offenders.length * 34 + 14}" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
+  ${offenders.map((pr, idx) => {
+    const y = 404 + idx * 34;
+    const isOver = pr.rounds > report.maxRoundsThreshold;
+    const badgeBg = isOver ? palette.redBg : palette.greenBg;
+    const badgeFg = isOver ? palette.red : palette.green;
+    const roundText = `${pr.rounds} ${pr.rounds === 1 ? "round" : "rounds"}`;
+    const meta = `${pr.daysOpen}d \xB7 ${pr.totalComments} comments`;
+    return `
+  <text x="48" y="${y}" fill="${palette.accent}" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#${pr.number}</text>
+  <rect x="108" y="${y - 14}" width="84" height="20" rx="10" fill="${badgeBg}" />
+  <text x="150" y="${y}" text-anchor="middle" fill="${badgeFg}" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(roundText)}</text>
+  <text x="208" y="${y}" fill="${palette.text}" font-size="13">${escapeXml(truncateText(pr.title, 48))}</text>
+  <text x="792" y="${y}" text-anchor="end" fill="${palette.muted}" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(meta)}</text>`;
+  }).join("")}` : "";
+  const footerY = height - 18;
+  const repoLabel = escapeXml(truncateText(report.repository, 42));
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="PR Truce Audit Report for ${repoLabel}">
+  <defs>
+    <linearGradient id="truce-accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#3fb950" />
+    </linearGradient>
+    <clipPath id="card-clip">
+      <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="14" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#card-clip)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="${width}" height="${height}" fill="${palette.bg}" />
+    <rect x="0" y="0" width="${width}" height="4" fill="url(#truce-accent)" />
+
+    <!-- Header -->
+    <g transform="translate(32, 26)">
+      <path d="M14 2 L25 6.5 V15 C25 22 20 27.5 14 30 C8 27.5 3 22 3 15 V6.5 Z" fill="url(#truce-accent)" opacity="0.2" stroke="${palette.accent}" stroke-width="1.8" />
+      <path d="M9.5 16 L12.8 19.2 L19 12.5" fill="none" stroke="${palette.green}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+      <text x="36" y="16" fill="${palette.text}" font-size="18" font-weight="700">PR TRUCE</text>
+      <text x="134" y="16" fill="${palette.muted}" font-size="14">\xB7 Ping-Pong Audit Report</text>
+      <text x="36" y="35" fill="${palette.muted}" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${repoLabel}  \xB7  ${report.prsAnalyzed} PRs analyzed  \xB7  threshold &gt;${report.maxRoundsThreshold} rounds</text>
+    </g>
+
+    <!-- Health status pill -->
+    <rect x="646" y="30" width="162" height="26" rx="13" fill="${rateBg}" />
+    <text x="727" y="47" text-anchor="middle" fill="${rateColor}" font-size="11" font-weight="700" letter-spacing="0.5">${healthLabel}</text>
+
+    <!-- 4 KPI Cards -->
+    <g transform="translate(32, 86)">
+      <rect x="0" y="0" width="184" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="16" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">AVG ROUNDS / PR</text>
+      <text x="16" y="55" fill="${palette.text}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.averageRounds}</text>
+      <text x="16" y="73" fill="${palette.muted}" font-size="11">P50: ${report.medianRounds} \xB7 P90: ${report.p90Rounds} \xB7 Max: ${report.maxRoundsObserved}</text>
+
+      <rect x="197" y="0" width="184" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="213" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">PING-PONG PRS</text>
+      <text x="213" y="55" fill="${rateColor}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.pingPongRatePct}%</text>
+      <text x="213" y="73" fill="${palette.muted}" font-size="11">${report.pingPongPrCount} of ${report.prsAnalyzed} exceeded ${report.maxRoundsThreshold} rounds</text>
+
+      <rect x="394" y="0" width="184" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="410" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">AVG TIME OPEN</text>
+      <text x="410" y="55" fill="${palette.text}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.averageDaysOpen}d</text>
+      <text x="410" y="73" fill="${palette.muted}" font-size="11">${report.totalThreads} total review threads</text>
+
+      <rect x="591" y="0" width="185" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="607" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">SCOPE CREEP</text>
+      <text x="607" y="55" fill="${palette.amber}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.scopeCreepPct}%</text>
+      <text x="607" y="73" fill="${palette.muted}" font-size="11">Threads added in Round 2+</text>
+    </g>
+
+    <!-- Root-Cause Breakdown -->
+    <text x="32" y="200" fill="${palette.text}" font-size="14" font-weight="600">Why Reviews Keep Looping (Root-Cause Breakdown)</text>
+    <rect x="32" y="210" width="776" height="132" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />${breakdownSvg}
+    ${offendersSvg}
+
+    <!-- Footer -->
+    <text x="32" y="${footerY}" fill="${palette.muted}" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Run on your repo: npx pr-truce audit ${repoLabel} --format svg</text>
+    <text x="808" y="${footerY}" text-anchor="end" fill="${palette.accent}" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">github.com/LL333111/pr-truce</text>
+  </g>
+  <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="14" fill="none" stroke="${palette.border}" />
+</svg>`;
+}
 
 // src/core/distill.ts
 var BUILTIN_PATTERNS = [
@@ -8446,20 +8608,53 @@ function distillRulesFromPrs(repository, prs, options = {}) {
     rules
   };
 }
-function renderReviewMarkdown(report) {
-  const lines = [
-    `# REVIEW.md \u2014 Distilled Team Rules for \`${report.repository}\``,
-    "",
-    `> Auto-distilled by **pr-truce** from **${report.commentsScanned}** review comments across **${report.prsAnalyzed}** PRs.`,
-    "> Both human reviewers and AI agents (Claude Code, Cursor, CodeRabbit, Copilot) should follow these rules to avoid repeated PR ping-pong.",
-    "",
-    "## Convergence Ground Rules",
-    "",
-    "- **Signal over noise:** Only block a PR for bugs, security/data risks, or violations of the team rules below.",
-    "- **No nit-blocking:** Prefix stylistic preferences with `nit:` or `(non-blocking)` \u2014 never hold up a merge over nits.",
-    "- **Lock Round 1:** Surface all major feedback in Round 1; defer new Round 2+ improvement ideas with `/defer`.",
-    ""
-  ];
+function renderReviewMarkdown(report, target = "review-md") {
+  const lines = [];
+  if (target === "cursor-rules") {
+    lines.push("---");
+    lines.push(
+      `description: PR review & convergence rules auto-distilled from ${report.repository} by pr-truce`
+    );
+    lines.push("globs:");
+    lines.push("alwaysApply: true");
+    lines.push("---");
+    lines.push("");
+    lines.push(`# PR Review Rules \u2014 \`${report.repository}\``);
+  } else if (target === "claude-md") {
+    lines.push(`# CLAUDE.md \u2014 Review & Convergence Rules for \`${report.repository}\``);
+  } else {
+    lines.push(`# REVIEW.md \u2014 Distilled Team Rules for \`${report.repository}\``);
+  }
+  lines.push("");
+  lines.push(
+    `> Auto-distilled by **pr-truce** from **${report.commentsScanned}** review comments across **${report.prsAnalyzed}** PRs.`
+  );
+  if (target === "claude-md") {
+    lines.push(
+      "> When authoring or reviewing PRs in this repo, follow these rules before opening a PR so reviews converge in 1\u20132 rounds."
+    );
+  } else if (target === "cursor-rules") {
+    lines.push(
+      "> Apply these historical PR review lessons automatically when editing code or reviewing diffs in this repository."
+    );
+  } else {
+    lines.push(
+      "> Both human reviewers and AI agents (Claude Code, Cursor, CodeRabbit, Copilot) should follow these rules to avoid repeated PR ping-pong."
+    );
+  }
+  lines.push("");
+  lines.push("## Convergence Ground Rules");
+  lines.push("");
+  lines.push(
+    "- **Signal over noise:** Only block a PR for bugs, security/data risks, or violations of the team rules below."
+  );
+  lines.push(
+    "- **No nit-blocking:** Prefix stylistic preferences with `nit:` or `(non-blocking)` \u2014 never hold up a merge over nits."
+  );
+  lines.push(
+    "- **Lock Round 1:** Surface all major feedback in Round 1; defer new Round 2+ improvement ideas with `/defer`."
+  );
+  lines.push("");
   if (report.rules.length === 0) {
     lines.push("_No recurring patterns crossed the minimum occurrence threshold yet._");
     return lines.join("\n");
@@ -8481,6 +8676,115 @@ function renderReviewMarkdown(report) {
     lines.push("");
   }
   return lines.join("\n");
+}
+
+// src/core/templates.ts
+function renderWorkflowTemplate(options = {}) {
+  const actionRef = options.actionRef?.trim() || "v0.1.0";
+  return `name: PR Truce
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  checks: write
+
+concurrency:
+  group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  truce:
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: LL333111/pr-truce@${actionRef}
+        with:
+          github-token: \${{ secrets.GITHUB_TOKEN }}
+`;
+}
+function renderConfigTemplate(options = {}) {
+  const maxRounds = options.maxRounds && options.maxRounds >= 1 ? Math.floor(options.maxRounds) : 3;
+  return `# PR Truce Configuration \u2014 End 12-round PR ping-pong
+# Docs: https://github.com/LL333111/pr-truce
+
+max_rounds: ${maxRounds}
+max_thread_replies: 4
+lock_contract_round: 1
+
+classification:
+  # review_state | blocking | non_blocking
+  unlabeled_mode: review_state
+  blocking_prefixes:
+    - blocking
+    - blocker
+    - issue
+    - bug
+    - security
+    - important
+    - critical
+    - must
+    - p0
+    - p1
+  non_blocking_prefixes:
+    - nit
+    - nitpick
+    - suggestion
+    - thought
+    - praise
+    - question
+    - chore
+    - optional
+    - fyi
+    - minor
+    - p2
+    - p3
+
+ai_bot_policy:
+  enabled: true
+  downgrade_nits: true
+  max_rounds: 2
+  known_bots:
+    - coderabbitai[bot]
+    - cursor[bot]
+    - copilot-pull-request-reviewer[bot]
+    - chatgpt-codex-connector[bot]
+    - openai-codex[bot]
+    - qodo-merge-pro[bot]
+    - greptile-apps[bot]
+    - claude[bot]
+    - sourcery-ai[bot]
+    - github-code-quality[bot]
+
+defer:
+  enabled: true
+  issue_labels:
+    - "pr-truce:deferred"
+    - "follow-up"
+  resolve_thread: true
+
+circuit_breaker:
+  label: "needs-sync"
+  escalate_to: []
+
+gate:
+  check_name: "PR Truce Gate"
+  fail_on_circuit_breaker: false
+
+dashboard:
+  show_footer: true
+`;
 }
 
 // src/github/client.ts
@@ -9364,21 +9668,36 @@ function printHelp() {
 
 Usage:
   pr-truce audit <owner/repo> [options]     Diagnose PR review ping-pong in a GitHub repo
-  pr-truce distill <owner/repo> [options]   Distill recurring PR review comments into REVIEW.md
-  pr-truce demo                             Run an instant offline showcase (audit + dashboard + distill)
+  pr-truce distill <owner/repo> [options]   Distill recurring PR review comments into team rules
+  pr-truce init [options]                   Scaffold .github/workflows/pr-truce.yml & config
+  pr-truce demo [options]                   Run an instant offline showcase (audit + dashboard + distill)
 
 Audit Options:
   --limit <n>          Number of recent PRs to analyze (default: 30)
   --max-rounds <n>     Ping-pong threshold in rounds (default: 3)
-  --format <type>      Output format: terminal | markdown | json (default: terminal)
+  --format <type>      Output format: terminal | markdown | svg | json (default: terminal)
+  --theme <mode>       SVG card theme: dark | light (default: dark)
   --out <file>         Save report to a file
   --no-color           Disable ANSI colors in terminal output
 
 Distill Options:
   --limit <n>          Number of recent PRs to scan (default: 50)
   --min-occurrences <n> Minimum times a pattern must appear (default: 2)
+  --target <format>    Target format: review-md | claude-md | cursor-rules (default: review-md)
   --include-bots       Include AI/bot comments when distilling rules
-  --out <file>         Write generated REVIEW.md to a file
+  --out <file>         Write generated rules file to disk
+
+Init Options:
+  --dir <path>         Target repository directory (default: current directory)
+  --max-rounds <n>     Circuit breaker threshold in rounds (default: 3)
+  --ref <tag>          GitHub Action version tag (default: v0.1.0)
+  --force              Overwrite existing workflow/config files
+
+Demo Options:
+  --format <type>      terminal | svg (default: terminal)
+  --theme <mode>       dark | light (for --format svg)
+  --out <file>         Save demo SVG output to a file
+  --no-color           Disable ANSI colors in terminal output
 
 Auth:
   Uses GITHUB_TOKEN, GH_TOKEN, or \`gh auth token\` automatically.
@@ -9442,6 +9761,7 @@ async function runAudit(target, flags) {
   const limit = Number.parseInt(String(flags.limit ?? "30"), 10) || 30;
   const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
   const format = String(flags.format ?? "terminal").toLowerCase();
+  const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const outFile = typeof flags.out === "string" ? flags.out : void 0;
   const token = resolveToken();
@@ -9458,42 +9778,107 @@ async function runAudit(target, flags) {
   let output;
   if (format === "markdown" || format === "md") {
     output = renderAuditMarkdown(report);
+  } else if (format === "svg") {
+    output = renderAuditSvg(report, { theme });
   } else if (format === "json") {
     output = JSON.stringify(report, null, 2);
   } else {
     output = renderAuditTerminal(report, useColor);
   }
   if (outFile) {
+    mkdirSync(dirname(resolve(outFile)), { recursive: true });
     writeFileSync(outFile, output, "utf8");
     console.error(`\u2705 Saved audit report to ${outFile}`);
   } else {
     console.log(output);
   }
 }
+function parseDistillTarget(raw) {
+  const normalized = String(raw ?? "review-md").toLowerCase().trim();
+  if (normalized === "claude-md" || normalized === "claude") return "claude-md";
+  if (normalized === "cursor-rules" || normalized === "cursor" || normalized === "mdc") {
+    return "cursor-rules";
+  }
+  return "review-md";
+}
 async function runDistill(target, flags) {
   const { owner, repo } = parseRepoSlug(target);
   const limit = Number.parseInt(String(flags.limit ?? "50"), 10) || 50;
   const minOccurrences = Number.parseInt(String(flags["min-occurrences"] ?? "2"), 10) || 2;
   const includeBots = flags["include-bots"] === true;
+  const distillTarget = parseDistillTarget(flags.target);
   const outFile = typeof flags.out === "string" ? flags.out : void 0;
   const token = resolveToken();
   const client = new GitHubClient({ token });
   console.error(`\u{1F9EA} Scanning up to ${limit} recent PRs in ${owner}/${repo} for recurring review rules...`);
   const prs = await client.fetchRecentPullRequests(owner, repo, limit);
   const report = distillRulesFromPrs(`${owner}/${repo}`, prs, { minOccurrences, includeBots });
-  const markdown = renderReviewMarkdown(report);
+  const markdown = renderReviewMarkdown(report, distillTarget);
   if (outFile) {
+    mkdirSync(dirname(resolve(outFile)), { recursive: true });
     writeFileSync(outFile, markdown, "utf8");
     console.error(`\u2705 Distilled ${report.rules.length} recurring rule(s) into ${outFile}`);
   } else {
     console.log(markdown);
   }
 }
+function runInit(flags) {
+  const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
+  const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
+  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.1.0";
+  const force = flags.force === true;
+  const files = [
+    {
+      relPath: ".github/workflows/pr-truce.yml",
+      content: renderWorkflowTemplate({ actionRef, maxRounds })
+    },
+    {
+      relPath: ".github/pr-truce.yml",
+      content: renderConfigTemplate({ actionRef, maxRounds })
+    }
+  ];
+  let written = 0;
+  for (const file of files) {
+    const absPath = join(targetDir, file.relPath);
+    if (existsSync(absPath) && !force) {
+      console.log(`\u23ED\uFE0F  Skipped ${file.relPath} (already exists \u2014 pass --force to overwrite)`);
+      continue;
+    }
+    mkdirSync(dirname(absPath), { recursive: true });
+    writeFileSync(absPath, file.content, "utf8");
+    console.log(`\u2705 Created ${file.relPath}`);
+    written += 1;
+  }
+  console.log("");
+  if (written > 0) {
+    console.log("\u{1F6E1}\uFE0F  PR Truce initialized! Next 2 steps:");
+  } else {
+    console.log("\u{1F6E1}\uFE0F  PR Truce files already present. Remember these 2 GitHub settings:");
+  }
+  console.log("  1. Commit and push `.github/workflows/pr-truce.yml` and `.github/pr-truce.yml`.");
+  console.log(
+    "  2. In GitHub \u2192 Settings \u2192 Branches \u2192 Branch protection rules, require status check `PR Truce Gate`."
+  );
+}
 function runDemo(flags) {
+  const format = String(flags.format ?? "terminal").toLowerCase();
+  const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
+  const outFile = typeof flags.out === "string" ? flags.out : void 0;
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const prs = buildDemoPullRequests();
   const config = DEFAULT_CONFIG;
-  const auditReport = generateAuditReport("acme/payments-api (demo)", prs, config);
+  const auditReport = generateAuditReport("acme/payments-api", prs, config);
+  if (format === "svg") {
+    const svg = renderAuditSvg(auditReport, { theme });
+    if (outFile) {
+      mkdirSync(dirname(resolve(outFile)), { recursive: true });
+      writeFileSync(outFile, svg, "utf8");
+      console.error(`\u2705 Saved demo audit SVG card to ${outFile}`);
+    } else {
+      console.log(svg);
+    }
+    return;
+  }
   console.log(renderAuditTerminal(auditReport, useColor));
   const pr412 = prs[0];
   const state = evaluateConvergence(pr412, config);
@@ -9501,7 +9886,7 @@ function runDemo(flags) {
   console.log("\u{1F4CB} Sample Sticky PR Dashboard (PR #412 \u2014 Circuit Breaker Tripped)");
   console.log("\u2550".repeat(72));
   console.log(renderDashboard(state, config));
-  const distilled = distillRulesFromPrs("acme/payments-api (demo)", prs, { minOccurrences: 2 });
+  const distilled = distillRulesFromPrs("acme/payments-api", prs, { minOccurrences: 2 });
   console.log("\u2550".repeat(72));
   console.log(`\u{1F9EA} Sample Distilled REVIEW.md (${distilled.rules.length} recurring rules extracted)`);
   console.log("\u2550".repeat(72));
@@ -9515,6 +9900,9 @@ async function main() {
       break;
     case "distill":
       await runDistill(target, flags);
+      break;
+    case "init":
+      runInit(flags);
       break;
     case "demo":
       runDemo(flags);

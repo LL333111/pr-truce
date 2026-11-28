@@ -7430,6 +7430,9 @@ var DEFAULT_CONFIG = {
   gate: {
     check_name: "PR Truce Gate",
     fail_on_circuit_breaker: false
+  },
+  dashboard: {
+    show_footer: true
   }
 };
 function asNumber(value, fallback, min = 1) {
@@ -7499,6 +7502,9 @@ function mergeConfig(partial) {
         input.gate?.fail_on_circuit_breaker,
         DEFAULT_CONFIG.gate.fail_on_circuit_breaker
       )
+    },
+    dashboard: {
+      show_footer: asBoolean(input.dashboard?.show_footer, DEFAULT_CONFIG.dashboard.show_footer)
     }
   };
 }
@@ -8154,6 +8160,12 @@ function renderDashboard(state, config) {
   lines.push("| `/truce` | PR comment | Refreshes this convergence dashboard |");
   lines.push("");
   lines.push("</details>");
+  if (config.dashboard.show_footer) {
+    lines.push("");
+    lines.push(
+      '<sub>\u{1F6E1}\uFE0F Powered by <a href="https://github.com/LL333111/pr-truce">PR Truce</a> \xB7 End 12-round PR ping-pong</sub>'
+    );
+  }
   return lines.join("\n");
 }
 
