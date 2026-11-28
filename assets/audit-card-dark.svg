@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="540" viewBox="0 0 840 540" role="img" aria-label="PR Truce Audit Report for acme/payments-api">
+  <defs>
+    <linearGradient id="truce-accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#3fb950" />
+    </linearGradient>
+    <clipPath id="card-clip">
+      <rect x="0.5" y="0.5" width="839" height="539" rx="14" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#card-clip)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="840" height="540" fill="#0d1117" />
+    <rect x="0" y="0" width="840" height="4" fill="url(#truce-accent)" />
+
+    <!-- Header -->
+    <g transform="translate(32, 26)">
+      <path d="M14 2 L25 6.5 V15 C25 22 20 27.5 14 30 C8 27.5 3 22 3 15 V6.5 Z" fill="url(#truce-accent)" opacity="0.2" stroke="#58a6ff" stroke-width="1.8" />
+      <path d="M9.5 16 L12.8 19.2 L19 12.5" fill="none" stroke="#3fb950" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+      <text x="36" y="16" fill="#e6edf3" font-size="18" font-weight="700">PR TRUCE</text>
+      <text x="134" y="16" fill="#8b949e" font-size="14">· Ping-Pong Audit Report</text>
+      <text x="36" y="35" fill="#8b949e" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">acme/payments-api  ·  4 PRs analyzed  ·  threshold &gt;3 rounds</text>
+    </g>
+
+    <!-- Health status pill -->
+    <rect x="646" y="30" width="162" height="26" rx="13" fill="#3d1a1d" />
+    <text x="727" y="47" text-anchor="middle" fill="#f85149" font-size="11" font-weight="700" letter-spacing="0.5">HIGH PING-PONG</text>
+
+    <!-- 4 KPI Cards -->
+    <g transform="translate(32, 86)">
+      <rect x="0" y="0" width="184" height="86" rx="10" fill="#161b22" stroke="#30363d" />
+      <text x="16" y="24" fill="#8b949e" font-size="11.5" font-weight="600">AVG ROUNDS / PR</text>
+      <text x="16" y="55" fill="#e6edf3" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2.8</text>
+      <text x="16" y="73" fill="#8b949e" font-size="11">P50: 2 · P90: 4 · Max: 4</text>
+
+      <rect x="197" y="0" width="184" height="86" rx="10" fill="#161b22" stroke="#30363d" />
+      <text x="213" y="24" fill="#8b949e" font-size="11.5" font-weight="600">PING-PONG PRS</text>
+      <text x="213" y="55" fill="#f85149" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">50%</text>
+      <text x="213" y="73" fill="#8b949e" font-size="11">2 of 4 exceeded 3 rounds</text>
+
+      <rect x="394" y="0" width="184" height="86" rx="10" fill="#161b22" stroke="#30363d" />
+      <text x="410" y="24" fill="#8b949e" font-size="11.5" font-weight="600">AVG TIME OPEN</text>
+      <text x="410" y="55" fill="#e6edf3" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4.1d</text>
+      <text x="410" y="73" fill="#8b949e" font-size="11">12 total review threads</text>
+
+      <rect x="591" y="0" width="185" height="86" rx="10" fill="#161b22" stroke="#30363d" />
+      <text x="607" y="24" fill="#8b949e" font-size="11.5" font-weight="600">SCOPE CREEP</text>
+      <text x="607" y="55" fill="#d29922" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41.7%</text>
+      <text x="607" y="73" fill="#8b949e" font-size="11">Threads added in Round 2+</text>
+    </g>
+
+    <!-- Root-Cause Breakdown -->
+    <text x="32" y="200" fill="#e6edf3" font-size="14" font-weight="600">Why Reviews Keep Looping (Root-Cause Breakdown)</text>
+    <rect x="32" y="210" width="776" height="132" rx="10" fill="#161b22" stroke="#30363d" />
+    <text x="44" y="236" fill="#e6edf3" font-size="13" font-weight="500">Round 2+ Scope Creep</text>
+    <rect x="228" y="224" width="420" height="14" rx="7" fill="#21262d" />
+    <rect x="228" y="224" width="175" height="14" rx="7" fill="#d29922" />
+    <text x="796" y="236" text-anchor="end" fill="#8b949e" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41.7%</text>
+    <text x="44" y="264" fill="#e6edf3" font-size="13" font-weight="500">Non-Blocking / Nits</text>
+    <rect x="228" y="252" width="420" height="14" rx="7" fill="#21262d" />
+    <rect x="228" y="252" width="210" height="14" rx="7" fill="#39c5cf" />
+    <text x="796" y="264" text-anchor="end" fill="#8b949e" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">50.0%</text>
+    <text x="44" y="292" fill="#e6edf3" font-size="13" font-weight="500">4+ Reply Ping-Pong</text>
+    <rect x="228" y="280" width="420" height="14" rx="7" fill="#21262d" />
+    <rect x="228" y="280" width="35" height="14" rx="7" fill="#f85149" />
+    <text x="796" y="292" text-anchor="end" fill="#8b949e" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">8.3%</text>
+    <text x="44" y="320" fill="#e6edf3" font-size="13" font-weight="500">AI Bot Comments</text>
+    <rect x="228" y="308" width="420" height="14" rx="7" fill="#21262d" />
+    <rect x="228" y="308" width="105" height="14" rx="7" fill="#a371f7" />
+    <text x="796" y="320" text-anchor="end" fill="#8b949e" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">25.0%</text>
+    
+  <text x="32" y="366" fill="#e6edf3" font-size="14" font-weight="600">Worst Ping-Pong PRs</text>
+  <rect x="32" y="378" width="776" height="150" rx="10" fill="#161b22" stroke="#30363d" />
+  
+  <text x="48" y="404" fill="#58a6ff" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#412</text>
+  <rect x="108" y="390" width="84" height="20" rx="10" fill="#3d1a1d" />
+  <text x="150" y="404" text-anchor="middle" fill="#f85149" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4 rounds</text>
+  <text x="208" y="404" fill="#e6edf3" font-size="13">feat(billing): support idempotent webhook retri…</text>
+  <text x="792" y="404" text-anchor="end" fill="#8b949e" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">9.8d · 10 comments</text>
+  <text x="48" y="438" fill="#58a6ff" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#409</text>
+  <rect x="108" y="424" width="84" height="20" rx="10" fill="#3d1a1d" />
+  <text x="150" y="438" text-anchor="middle" fill="#f85149" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4 rounds</text>
+  <text x="208" y="438" fill="#e6edf3" font-size="13">fix(invoices): prevent N+1 query when exporting…</text>
+  <text x="792" y="438" text-anchor="end" fill="#8b949e" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">5.3d · 3 comments</text>
+  <text x="48" y="472" fill="#58a6ff" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#405</text>
+  <rect x="108" y="458" width="84" height="20" rx="10" fill="#122f1d" />
+  <text x="150" y="472" text-anchor="middle" fill="#3fb950" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2 rounds</text>
+  <text x="208" y="472" fill="#e6edf3" font-size="13">feat(auth): verify tenant RBAC before issuing r…</text>
+  <text x="792" y="472" text-anchor="end" fill="#8b949e" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1.2d · 3 comments</text>
+  <text x="48" y="506" fill="#58a6ff" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#401</text>
+  <rect x="108" y="492" width="84" height="20" rx="10" fill="#122f1d" />
+  <text x="150" y="506" text-anchor="middle" fill="#3fb950" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1 round</text>
+  <text x="208" y="506" fill="#e6edf3" font-size="13">chore(ci): cache node_modules across workflow r…</text>
+  <text x="792" y="506" text-anchor="end" fill="#8b949e" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">0.2d · 1 comments</text>
+
+    <!-- Footer -->
+    <text x="32" y="522" fill="#8b949e" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Run on your repo: npx pr-truce audit acme/payments-api --format svg</text>
+    <text x="808" y="522" text-anchor="end" fill="#58a6ff" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">github.com/LL333111/pr-truce</text>
+  </g>
+  <rect x="0.5" y="0.5" width="839" height="539" rx="14" fill="none" stroke="#30363d" />
+</svg>

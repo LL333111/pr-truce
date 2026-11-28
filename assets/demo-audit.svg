@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="444" viewBox="0 0 840 444" role="img" aria-label="Animated terminal demo of npx pr-truce audit">
+  <defs>
+    <clipPath id="term-clip">
+      <rect x="0.5" y="0.5" width="839" height="443" rx="14" />
+    </clipPath>
+    <clipPath id="cmd-reveal">
+      <rect class="cmd-mask" x="52" y="54" width="0" height="24" />
+    </clipPath>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .cmd-mask { animation: typeCmd 11s steps(48, end) infinite; }
+      .cursor { animation: blink 0.85s step-end infinite; }
+      .step-1 { opacity: 0; animation: fadeIn1 11s ease-out infinite; }
+      .step-2 { opacity: 0; animation: fadeIn2 11s ease-out infinite; }
+      .step-3 { opacity: 0; animation: fadeIn3 11s ease-out infinite; }
+      .step-4 { opacity: 0; animation: fadeIn4 11s ease-out infinite; }
+      .bar-1 { transform-box: fill-box; transform-origin: left center; transform: scaleX(0); animation: growBar 11s ease-out infinite; }
+      .bar-2 { transform-box: fill-box; transform-origin: left center; transform: scaleX(0); animation: growBar 11s 0.15s ease-out infinite; }
+      .bar-3 { transform-box: fill-box; transform-origin: left center; transform: scaleX(0); animation: growBar 11s 0.3s ease-out infinite; }
+      .bar-4 { transform-box: fill-box; transform-origin: left center; transform: scaleX(0); animation: growBar 11s 0.45s ease-out infinite; }
+
+      @keyframes typeCmd {
+        0%, 2% { width: 0px; }
+        16%, 94% { width: 510px; }
+        100% { width: 0px; }
+      }
+      @keyframes blink {
+        0%, 50% { opacity: 1; }
+        51%, 100% { opacity: 0; }
+      }
+      @keyframes fadeIn1 {
+        0%, 17% { opacity: 0; }
+        21%, 94% { opacity: 1; }
+        100% { opacity: 0; }
+      }
+      @keyframes fadeIn2 {
+        0%, 27% { opacity: 0; }
+        32%, 94% { opacity: 1; }
+        100% { opacity: 0; }
+      }
+      @keyframes growBar {
+        0%, 30% { transform: scaleX(0); }
+        42%, 94% { transform: scaleX(1); }
+        100% { transform: scaleX(0); }
+      }
+      @keyframes fadeIn3 {
+        0%, 44% { opacity: 0; }
+        49%, 94% { opacity: 1; }
+        100% { opacity: 0; }
+      }
+      @keyframes fadeIn4 {
+        0%, 56% { opacity: 0; }
+        61%, 94% { opacity: 1; }
+        100% { opacity: 0; }
+      }
+    </style>
+  </defs>
+
+  <g clip-path="url(#term-clip)">
+    <!-- Terminal chrome -->
+    <rect width="840" height="444" fill="#0d1117" />
+    <rect width="840" height="38" fill="#161b22" />
+    <line x1="0" y1="38" x2="840" y2="38" stroke="#30363d" />
+    <circle cx="22" cy="19" r="6" fill="#ff5f56" />
+    <circle cx="42" cy="19" r="6" fill="#ffbd2e" />
+    <circle cx="62" cy="19" r="6" fill="#27c93f" />
+    <text x="420" y="23" text-anchor="middle" fill="#8b949e" font-size="12.5" class="mono">pr-truce — zsh — 5-second repo audit</text>
+
+    <!-- Prompt & typed command -->
+    <text x="24" y="72" fill="#3fb950" font-size="14" font-weight="700" class="mono">❯</text>
+    <g clip-path="url(#cmd-reveal)">
+      <text x="44" y="72" fill="#e6edf3" font-size="14" class="mono">npx pr-truce audit <tspan fill="#58a6ff">acme/payments-api</tspan> <tspan fill="#8b949e">--limit 50</tspan></text>
+    </g>
+    <rect class="cursor" x="556" y="59" width="8" height="16" rx="1" fill="#58a6ff" />
+
+    <!-- Step 1: Audit Header & Summary -->
+    <g class="step-1 mono" font-size="13">
+      <text x="24" y="102" fill="#58a6ff" font-weight="700" class="mono">🛡️  PR TRUCE — Ping-Pong Audit Report</text>
+      <text x="24" y="122" fill="#8b949e" font-size="12" class="mono">Repository: acme/payments-api  ·  PRs analyzed: 50  ·  Threshold: &gt;3 rounds</text>
+      <line x1="24" y1="134" x2="816" y2="134" stroke="#21262d" />
+
+      <text x="24" y="158" fill="#e6edf3" font-weight="700" class="mono">Review Convergence Summary</text>
+      <text x="36" y="178" fill="#c9d1d9" class="mono">Avg rounds / PR   : <tspan fill="#f0f6fc" font-weight="700">2.9</tspan>   <tspan fill="#8b949e">(Median: 2 · P90: 5 · Max: </tspan><tspan fill="#f85149" font-weight="700">14</tspan><tspan fill="#8b949e">)</tspan></text>
+      <text x="36" y="198" fill="#c9d1d9" class="mono">Ping-pong PRs     : <tspan fill="#f85149" font-weight="700">12/50 (24.0%)</tspan> exceeded 3 rounds</text>
+      <text x="36" y="218" fill="#c9d1d9" class="mono">Avg PR lifetime   : <tspan fill="#f0f6fc" font-weight="700">3.4 days</tspan>   <tspan fill="#8b949e">(Total review threads: 184)</tspan></text>
+    </g>
+
+    <!-- Step 2: Animated Root-Cause Bars -->
+    <g class="step-2" font-size="12.5">
+      <text x="24" y="248" fill="#e6edf3" font-weight="700" class="mono">Why Reviews Keep Looping (Root-Cause Breakdown)</text>
+
+      <text x="36" y="272" fill="#c9d1d9" class="mono">Round 2+ Scope Creep</text>
+      <rect x="218" y="261" width="380" height="12" rx="6" fill="#21262d" />
+      <rect class="bar-1" x="218" y="261" width="167" height="12" rx="6" fill="#d29922" />
+      <text x="614" y="272" fill="#e3b341" font-weight="700" class="mono">44.0%</text>
+
+      <text x="36" y="294" fill="#c9d1d9" class="mono">Non-Blocking / Nits</text>
+      <rect x="218" y="283" width="380" height="12" rx="6" fill="#21262d" />
+      <rect class="bar-2" x="218" y="283" width="138" height="12" rx="6" fill="#39c5cf" />
+      <text x="614" y="294" fill="#56d4dd" font-weight="700" class="mono">36.4%</text>
+
+      <text x="36" y="316" fill="#c9d1d9" class="mono">4+ Reply Ping-Pong</text>
+      <rect x="218" y="305" width="380" height="12" rx="6" fill="#21262d" />
+      <rect class="bar-3" x="218" y="305" width="46" height="12" rx="6" fill="#f85149" />
+      <text x="614" y="316" fill="#ff7b72" font-weight="700" class="mono">12.1%</text>
+
+      <text x="36" y="338" fill="#c9d1d9" class="mono">AI Bot Comments</text>
+      <rect x="218" y="327" width="380" height="12" rx="6" fill="#21262d" />
+      <rect class="bar-4" x="218" y="327" width="106" height="12" rx="6" fill="#a371f7" />
+      <text x="614" y="338" fill="#d2a8ff" font-weight="700" class="mono">28.0%</text>
+    </g>
+
+    <!-- Step 3: Worst Offenders -->
+    <g class="step-3" font-size="12.5">
+      <text x="24" y="368" fill="#e6edf3" font-weight="700" class="mono">🔥 Worst Ping-Pong Offenders (Top 2)</text>
+      <text x="36" y="390" fill="#c9d1d9" class="mono"><tspan fill="#58a6ff">#412</tspan>   <tspan fill="#f85149" font-weight="700">14 rounds</tspan>   9.7d   58 comments   feat(billing): idempotent webhook retry…</text>
+      <text x="36" y="408" fill="#c9d1d9" class="mono"><tspan fill="#58a6ff">#409</tspan>   <tspan fill="#f85149" font-weight="700"> 7 rounds</tspan>   5.3d   26 comments   fix(invoices): batch query on export…</text>
+    </g>
+
+    <!-- Step 4: CTA -->
+    <g class="step-4" font-size="12">
+      <text x="24" y="432" fill="#3fb950" class="mono">💡 Next: run `npx pr-truce init` to cap reviews at 3 rounds &amp; enable `/defer`.</text>
+    </g>
+  </g>
+
+  <rect x="0.5" y="0.5" width="839" height="443" rx="14" fill="none" stroke="#30363d" />
+</svg>
