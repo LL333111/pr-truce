@@ -12,7 +12,7 @@ Cap pull request reviews at 3 rounds. A zero-server GitHub Action and read-only 
 
 A pull request we worked on grew across 18 review rounds, 34 commits, and 70 files before we finally closed it unmerged to restart with agreed scope and review criteria. The reviews weren't petty nitpicks—they were thorough `[P1]` verification checks—but because scope kept expanding mid-PR without a locked Round-1 contract, a fast way to split follow-ups, or an early circuit breaker, every push triggered another full review cycle. Add open style nits and AI review bots that re-comment on every push, and PRs easily stall.
 
-`pr-truce` replaces informal review norms with a small state machine running inside GitHub Actions: blocking-only merge gates, a locked Round-1 checklist, one-reply `/defer` to GitHub Issues, and a 3-round circuit breaker.
+`pr-truce` replaces informal review norms with a small state machine running inside GitHub Actions: a first-screen **Must fix** checklist, honest **Needs confirmation** triage, one-reply `/defer` to GitHub Issues, AI bot noise capping, and an optional 3-round circuit breaker.
 
 ## Quick start
 
@@ -36,7 +36,7 @@ Summary
   Avg PR lifetime   : 1.4 days   (168 review threads)
 
 Root-Cause Breakdown
-  Round 2+ new threads  █████████░░░░░░░░░░░   44.0%
+  Opened after Round 1  █████████░░░░░░░░░░░   44.0%
   Non-blocking / nits   ███░░░░░░░░░░░░░░░░░   14.9%
   4+ reply threads      █░░░░░░░░░░░░░░░░░░░    3.0%
   AI bot threads        ░░░░░░░░░░░░░░░░░░░░    0.0%
@@ -89,7 +89,7 @@ permissions:
 
 concurrency:
   group: pr-truce-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   truce:
@@ -124,7 +124,12 @@ What the sticky PR comment looks like:
 #### Must fix (1)
 - [ ] `blocking` Split retry worker to async queue — `src/webhooks/retry.ts:48`
 
-> Non-blocking / nits (2)
+<details><summary>Non-blocking / nits (2)</summary>
+
+- `nit` Rename `cfg` to `retryConfig` — `src/webhooks/retry.ts:12`
+- `suggestion` Extract delay math into helper — `src/webhooks/retry.ts:63`
+
+</details>
 
 _Last checked: 2026-11-28 14:56 UTC · Data: complete · Comment `/truce` to refresh (resolving a thread alone does not re-trigger GitHub Actions)._
 ```
@@ -188,6 +193,7 @@ circuit_breaker:
 gate:
   check_name: "PR Truce Gate"
   fail_on_circuit_breaker: false
+  fail_on_needs_triage: false
 
 dashboard:
   show_footer: true
@@ -207,7 +213,7 @@ dashboard:
 
 - **If you already use Graphite, Reviewable, or Gerrit**, you probably don't need `pr-truce`. Those tools have richer UIs and stacked-diff support; `pr-truce` is for teams sticking with standard GitHub PRs who want a lightweight check without paying for SaaS.
 - **Vs. GitHub native "Require conversation resolution"**: GitHub's built-in rule treats a typo nit the same as a security bug. `pr-truce` only gates on blocking threads.
-- **Vs. Danger JS**: Danger JS is great for custom per-repo CI scripts, but does not track push/review rounds, Round-1 contracts, `/defer` issue creation, or circuit breakers out of the box.
+- **Vs. Danger JS**: Danger JS is great for custom per-repo CI scripts, but does not track push/review rounds, three-tier blocking/triage/nit classification, `/defer` issue creation, or circuit breakers out of the box.
 - **Heuristic classification**: Unlabeled comments rely on review state (`CHANGES_REQUESTED` vs. `COMMENTED`). Prefixing comments with `blocking:` or `nit:` (or using `/blocking` and `/non-blocking`) gives deterministic results.
 
 ## Development

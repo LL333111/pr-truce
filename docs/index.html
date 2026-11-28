@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>pr-truce — Interactive Playground</title>
-  <meta name="description" content="Simulate pr-truce in the browser: blocking vs nit gates, /defer to follow-up issues, Round 2+ scope creep, AI bot caps, and the 3-round circuit breaker." />
+  <meta name="description" content="Simulate pr-truce v0.2 in the browser powered by the real core engine: Must fix vs Needs confirmation vs Nits, /defer to follow-up issues, AI bot caps, summary vs gate mode, and optional circuit breaker." />
   <style>
     :root {
       --bg: #0a0a0b;
@@ -113,7 +113,7 @@
     .presets { display: flex; gap: 6px; flex-wrap: wrap; }
     .grid {
       display: grid;
-      grid-template-columns: 400px 1fr;
+      grid-template-columns: 410px 1fr;
       gap: 18px;
       align-items: start;
     }
@@ -141,6 +141,32 @@
     .card-body { padding: 14px; }
     .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
     .action-grid .full { grid-column: 1 / -1; }
+    .config-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-family: var(--mono);
+      color: var(--muted);
+    }
+    .config-bar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+    .config-bar select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
 
     .thread-item {
       border: 1px solid var(--border);
@@ -244,13 +270,25 @@
     .mono { font-family: var(--mono); }
     details summary { cursor: pointer; font-size: 12.5px; font-weight: 500; color: var(--muted); }
     .empty { color: var(--muted); font-size: 12.5px; }
+    pre.md-preview {
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      overflow-x: auto;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <h1>pr-truce</h1>
-      <span>interactive convergence simulator</span>
+      <span>interactive convergence simulator (live core engine)</span>
     </div>
     <div class="top-actions">
       <button class="cmd-pill" id="copyCmd" title="Copy CLI command">$ npx pr-truce audit owner/repo</button>
@@ -263,12 +301,12 @@
     <div class="intro">
       <div>
         <strong>State machine sandbox</strong>
-        <p>Add blocking comments, nits, Round 2+ scope creep, or AI bot threads, then reply <code>/defer</code> or push new rounds to inspect gate behavior.</p>
+        <p>Powered directly by <code>src/core</code>: test Must fix, Needs confirmation, Nits, <code>/defer</code>, AI bot caps, <code>summary</code> vs <code>gate</code> mode, and optional circuit breaker.</p>
       </div>
       <div class="presets">
-        <button class="btn" data-preset="typical">Typical PR (1 blocking, 2 nits)</button>
+        <button class="btn" data-preset="typical">Typical PR (blocking + triage + nits)</button>
         <button class="btn" data-preset="pingpong">4-round loop + bot noise</button>
-        <button class="btn" data-preset="clean">Empty PR</button>
+        <button class="btn" data-preset="clean">Empty PR (Round 0)</button>
       </div>
     </div>
 
@@ -276,14 +314,25 @@
       <div>
         <div class="card">
           <div class="card-head">
-            <span>events</span>
+            <span>events &amp; config</span>
             <span class="tag tag-muted" id="roundBadgeLeft">round 1/3</span>
           </div>
           <div class="card-body">
+            <div class="config-bar">
+              <label>
+                mode
+                <select id="cfgMode">
+                  <option value="summary">summary</option>
+                  <option value="gate">gate</option>
+                </select>
+              </label>
+              <label><input type="checkbox" id="cfgBreaker" /> circuit_breaker</label>
+              <label><input type="checkbox" id="cfgFailTriage" /> fail_on_needs_triage</label>
+            </div>
             <div class="action-grid">
               <button class="btn btn-red" id="btnAddBlocking">+ blocking thread</button>
               <button class="btn" id="btnAddNit">+ nit thread</button>
-              <button class="btn btn-amber" id="btnAddCreep">+ Round 2+ scope creep</button>
+              <button class="btn btn-amber" id="btnAddTriage">+ unlabeled (confirm)</button>
               <button class="btn" id="btnAddAi">+ AI bot nit</button>
               <button class="btn full" id="btnPushRound">Author pushes &amp; reviewer starts next round (+1)</button>
               <button class="btn full" id="btnSync">Post /sync-resolved (clear circuit breaker)</button>
@@ -320,220 +369,313 @@
     </div>
   </main>
 
+  <script src="./playground-engine.js"></script>
   <script>
     const MAX_ROUNDS = 3;
-    const AI_MAX_ROUNDS = 2;
+    const BASE_TS = Date.parse("2026-11-20T09:00:00Z");
+    function tsAt(minutes) {
+      return new Date(BASE_TS + minutes * 60000).toISOString();
+    }
+
     let nextThreadId = 1;
+    let nextCommentId = 100;
     let nextIssueNum = 413;
 
     const BLOCKING_SAMPLES = [
-      { path: "src/webhooks/retry.ts", line: 48, text: "Missing idempotency key check on retry" },
-      { path: "src/auth/rbac.ts", line: 27, text: "Verify tenant ownership before issuing refund" },
-      { path: "src/db/invoices.ts", line: 84, text: "Unhandled null payload throws 500 on empty batch" },
+      { path: "src/webhooks/retry.ts", line: 48, body: "blocking: Missing idempotency key check on retry" },
+      { path: "src/auth/rbac.ts", line: 27, body: "security: Verify tenant ownership before issuing refund" },
+      { path: "src/db/invoices.ts", line: 84, body: "bug: Unhandled null payload throws 500 on empty batch" },
     ];
     const NIT_SAMPLES = [
-      { path: "src/webhooks/retry.ts", line: 12, text: "Rename `cfg` to `retryConfig` for clarity" },
-      { path: "src/webhooks/retry.ts", line: 63, text: "Extract delay math into helper" },
-      { path: "src/auth/rbac.ts", line: 9, text: "Prefer early return here" },
+      { path: "src/webhooks/retry.ts", line: 12, body: "nit: Rename `cfg` to `retryConfig` for clarity" },
+      { path: "src/webhooks/retry.ts", line: 63, body: "suggestion: Extract delay math into helper" },
+      { path: "src/auth/rbac.ts", line: 9, body: "nit: Prefer early return here" },
     ];
-    const CREEP_SAMPLES = [
-      { path: "src/legacy/billing.ts", line: 112, text: "Untouched file: refactor billing exports while here" },
-      { path: "src/routes/health.ts", line: 19, text: "Untouched file: adjust logger prefix" },
+    const TRIAGE_SAMPLES = [
+      { path: "src/routes/health.ts", line: 19, body: "Does this handle negative retry counts?" },
+      { path: "src/webhooks/handler.ts", line: 54, body: "What happens if Redis times out mid-batch?" },
     ];
     const AI_SAMPLES = [
-      { path: "src/webhooks/retry.ts", line: 71, text: "Consider adding JSDoc to internal helper" },
-      { path: "src/db/invoices.ts", line: 40, text: "Loop could be simplified with Array.reduce" },
+      { path: "src/webhooks/retry.ts", line: 71, body: "_🧹 Nitpick_: Consider adding JSDoc to internal helper" },
+      { path: "src/db/invoices.ts", line: 40, body: "_🛠️ Refactor suggestion_: Loop could be simplified with Array.reduce" },
     ];
 
-    let state = { round: 1, syncCleared: false, syncNote: "", threads: [], issues: [] };
+    let state = {
+      round: 0,
+      mode: "summary",
+      breakerEnabled: false,
+      failOnNeedsTriage: false,
+      syncComments: [],
+      threads: [],
+      issues: [],
+    };
+
     function pick(arr, idx) { return arr[idx % arr.length]; }
-
-    function loadPreset(name) {
-      nextThreadId = 1;
-      nextIssueNum = 413;
-      state = { round: 1, syncCleared: false, syncNote: "", threads: [], issues: [] };
-
-      if (name === "typical") {
-        state.threads = [
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 48, author: "@bob", isBot: false, severity: "blocking", label: "blocking", text: "Missing idempotency key check on retry", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 12, author: "@bob", isBot: false, severity: "non_blocking", label: "nit", text: "Rename `cfg` to `retryConfig`", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 63, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: "Extract backoff calculation into helper", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
-        ];
-      } else if (name === "pingpong") {
-        state.round = 4;
-        state.threads = [
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 48, author: "@bob", isBot: false, severity: "blocking", label: "blocking", text: "Disagree on retry queue backpressure interface", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 5 },
-          { id: nextThreadId++, path: "src/auth/rbac.ts", line: 27, author: "@bob", isBot: false, severity: "blocking", label: "security", text: "Verify tenant ownership before refund", round: 1, resolved: true, deferred: false, scopeCreep: false, replies: 2 },
-          { id: nextThreadId++, path: "src/legacy/billing.ts", line: 112, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: "Untouched file: refactor billing export helper", round: 2, resolved: false, deferred: false, scopeCreep: true, replies: 1 },
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 71, author: "coderabbitai[bot]", isBot: true, severity: "non_blocking", label: "nitpick", text: "Consider adding JSDoc to private methods", round: 3, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
-        ];
-      }
-      render();
-    }
-
     function escapeHtml(s) {
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
-    function evaluate() {
-      const threads = state.threads.map((t) => ({
-        ...t,
-        suppressedByAiCap: t.isBot && t.round > AI_MAX_ROUNDS && t.severity === "non_blocking",
-        isLockedContract: t.round === 1 && t.severity === "blocking",
-        isPingPong: t.replies >= 4 && !t.resolved && !t.deferred && t.severity !== "non_blocking",
-      }));
-      const unresolvedBlocking = threads.filter((t) => t.severity === "blocking" && !t.resolved && !t.deferred);
-      const lockedContract = threads.filter((t) => t.isLockedContract || (t.round === 1 && t.deferred));
-      const unresolvedNits = threads.filter((t) => t.severity === "non_blocking" && !t.resolved && !t.deferred && !t.suppressedByAiCap);
-      const scopeCreep = threads.filter((t) => t.scopeCreep && !t.resolved && !t.deferred);
-      const aiSuppressed = threads.filter((t) => t.suppressedByAiCap);
-      const deferred = threads.filter((t) => t.deferred);
+    function makeThread(opts) {
+      const round = opts.round;
+      const createdAt = tsAt(round * 60 + 1);
+      return {
+        id: `t-${nextThreadId++}`,
+        path: opts.path,
+        line: opts.line,
+        isResolved: Boolean(opts.resolved),
+        comments: [
+          {
+            id: String(nextCommentId++),
+            authorLogin: opts.author,
+            authorIsBot: Boolean(opts.isBot),
+            authorAssociation: opts.isBot ? "NONE" : "MEMBER",
+            body: opts.body,
+            createdAt,
+            reviewState: opts.reviewState,
+            url: `https://github.com/acme/payments-api/pull/412#discussion_r${nextCommentId}`,
+          },
+        ],
+      };
+    }
 
-      const breakerReasons = [];
-      if (state.round > MAX_ROUNDS && unresolvedBlocking.length > 0) {
-        breakerReasons.push(`Reached Round ${state.round} (limit: ${MAX_ROUNDS}) with ${unresolvedBlocking.length} unresolved blocking item(s).`);
+    function loadPreset(name) {
+      nextThreadId = 1;
+      nextCommentId = 100;
+      nextIssueNum = 413;
+      state.syncComments = [];
+      state.issues = [];
+
+      if (name === "typical") {
+        state.round = 1;
+        state.breakerEnabled = false;
+        state.threads = [
+          makeThread({ path: "src/webhooks/retry.ts", line: 48, author: "bob", body: "blocking: Missing idempotency key check on retry", round: 1, reviewState: "CHANGES_REQUESTED" }),
+          makeThread({ path: "src/webhooks/handler.ts", line: 54, author: "bob", body: "Does this handle negative retry counts?", round: 1, reviewState: "COMMENTED" }),
+          makeThread({ path: "src/webhooks/retry.ts", line: 12, author: "bob", body: "nit: Rename `cfg` to `retryConfig`", round: 1, reviewState: "COMMENTED" }),
+          makeThread({ path: "src/webhooks/retry.ts", line: 63, author: "bob", body: "suggestion: Extract backoff calculation into helper", round: 1, reviewState: "COMMENTED" }),
+        ];
+      } else if (name === "pingpong") {
+        state.round = 4;
+        state.breakerEnabled = true;
+        const hot = makeThread({ path: "src/webhooks/retry.ts", line: 48, author: "bob", body: "blocking: Disagree on retry queue backpressure interface", round: 1, reviewState: "CHANGES_REQUESTED" });
+        hot.comments.push(
+          { id: String(nextCommentId++), authorLogin: "alice", authorIsBot: false, body: "Queue worker already bounds concurrency.", createdAt: tsAt(80) },
+          { id: String(nextCommentId++), authorLogin: "bob", authorIsBot: false, body: "Not across shard restarts.", createdAt: tsAt(125) },
+          { id: String(nextCommentId++), authorLogin: "alice", authorIsBot: false, body: "What interface do you suggest?", createdAt: tsAt(150) },
+        );
+        state.threads = [
+          hot,
+          makeThread({ path: "src/auth/rbac.ts", line: 27, author: "bob", body: "security: Verify tenant ownership before refund", round: 1, reviewState: "CHANGES_REQUESTED", resolved: true }),
+          makeThread({ path: "src/webhooks/retry.ts", line: 71, author: "coderabbitai[bot]", isBot: true, body: "_🧹 Nitpick_: Consider adding JSDoc to private methods", round: 3, reviewState: "COMMENTED" }),
+        ];
+      } else {
+        state.round = 0;
+        state.breakerEnabled = false;
+        state.threads = [];
       }
-      const hotThreads = threads.filter((t) => t.isPingPong);
-      if (hotThreads.length > 0) breakerReasons.push(`${hotThreads.length} thread(s) reached 4+ replies.`);
+      document.getElementById("cfgMode").value = state.mode;
+      document.getElementById("cfgBreaker").checked = state.breakerEnabled;
+      document.getElementById("cfgFailTriage").checked = state.failOnNeedsTriage;
+      render();
+    }
 
-      const tripped = breakerReasons.length > 0 && !state.syncCleared;
-      const gatePassed = unresolvedBlocking.length === 0;
-      return { threads, unresolvedBlocking, lockedContract, unresolvedNits, scopeCreep, aiSuppressed, deferred, breakerReasons, tripped, gatePassed };
+    function buildSnapshot() {
+      const commits = [{ sha: "c0", committedAt: tsAt(10), authorLogin: "alice" }];
+      const reviews = [];
+      for (let r = 1; r <= state.round; r += 1) {
+        if (r > 1) {
+          commits.push({ sha: `c${r}`, committedAt: tsAt(r * 60 - 15), authorLogin: "alice" });
+        }
+        reviews.push({
+          id: `rev-${r}`,
+          authorLogin: "bob",
+          authorIsBot: false,
+          state: r === state.round && state.threads.length > 0 && state.threads.every((t) => t.isResolved)
+            ? "APPROVED"
+            : state.threads.some((t) => !t.isResolved && t.comments[0]?.reviewState === "CHANGES_REQUESTED")
+              ? "CHANGES_REQUESTED"
+              : "COMMENTED",
+          submittedAt: tsAt(r * 60),
+          body: "",
+        });
+      }
+
+      return {
+        owner: "acme",
+        repo: "payments-api",
+        number: 412,
+        title: "feat(billing): support idempotent webhook retries",
+        url: "https://github.com/acme/payments-api/pull/412",
+        authorLogin: "alice",
+        state: "OPEN",
+        isDraft: false,
+        createdAt: tsAt(0),
+        headSha: `sha-${state.round}`,
+        labels: [],
+        requestedReviewers: state.round === 0 ? ["bob"] : [],
+        commits,
+        reviews,
+        threads: state.threads,
+        issueComments: state.syncComments,
+        fetchedAt: new Date().toISOString(),
+        completeness: { complete: true, truncatedSections: [] },
+      };
     }
 
     function render() {
-      const ev = evaluate();
-      document.getElementById("roundBadgeLeft").textContent = `round ${state.round}/${MAX_ROUNDS}`;
-      document.getElementById("threadCount").textContent = String(ev.threads.length);
+      const core = window.PrTruceCore;
+      const cfg = core.mergeConfig({
+        mode: state.mode,
+        circuit_breaker: { enabled: state.breakerEnabled },
+        gate: { fail_on_needs_triage: state.failOnNeedsTriage },
+      });
+      const conv = core.evaluateConvergence(buildSnapshot(), cfg);
+      const rawMarkdown = core.renderDashboard(conv, cfg);
+
+      document.getElementById("roundBadgeLeft").textContent = `round ${conv.currentRound}/${MAX_ROUNDS}`;
+      document.getElementById("threadCount").textContent = String(conv.classifiedThreads.length);
       document.getElementById("issueCount").textContent = String(state.issues.length);
 
-      document.getElementById("prLabels").innerHTML = ev.tripped
-        ? `<span class="tag tag-amber">label: needs-sync</span>`
-        : ev.gatePassed
-          ? `<span class="tag tag-green">gate: passing</span>`
-          : `<span class="tag tag-red">gate: action_required</span>`;
+      document.getElementById("prLabels").innerHTML = conv.circuitBreaker.tripped
+        ? `<span class="tag tag-amber">breaker: tripped</span>`
+        : state.mode === "summary"
+          ? `<span class="tag tag-muted">mode: summary</span>`
+          : conv.gate.passed
+            ? `<span class="tag tag-green">gate: passing</span>`
+            : `<span class="tag tag-red">gate: action_required</span>`;
 
       const listEl = document.getElementById("threadList");
-      if (ev.threads.length === 0) {
+      if (conv.classifiedThreads.length === 0) {
         listEl.innerHTML = `<div class="empty">No review threads yet. Use the buttons above to add comments.</div>`;
       } else {
-        listEl.innerHTML = ev.threads.map((t) => {
-          const sevBadge = t.deferred
-            ? `<span class="tag tag-muted">deferred #${t.issueNumber}</span>`
-            : t.resolved
+        listEl.innerHTML = conv.classifiedThreads.map((ct) => {
+          const t = ct.thread;
+          const root = t.comments[0];
+          const sevBadge = ct.isDeferred
+            ? `<span class="tag tag-muted">deferred #${ct.deferredIssueNumber}</span>`
+            : t.isResolved
               ? `<span class="tag tag-green">resolved</span>`
-              : t.suppressedByAiCap
+              : ct.suppressedByAiCap
                 ? `<span class="tag tag-muted">bot capped</span>`
-                : t.severity === "blocking"
-                  ? `<span class="tag tag-red">${escapeHtml(t.label)}</span>`
-                  : `<span class="tag tag-muted">${escapeHtml(t.label)}</span>`;
+                : ct.severity === "blocking"
+                  ? `<span class="tag tag-red">${escapeHtml(ct.label || "blocking")}</span>`
+                  : ct.severity === "needs_triage"
+                    ? `<span class="tag tag-amber">needs confirmation</span>`
+                    : `<span class="tag tag-muted">${escapeHtml(ct.label || "non-blocking")}</span>`;
+          const canAct = !t.isResolved && !ct.isDeferred;
           return `
             <div class="thread-item">
               <div class="thread-top">
-                <span>${escapeHtml(t.path)}:${t.line} · R${t.round} · ${escapeHtml(t.author)}</span>
+                <span>${escapeHtml(t.path)}:${t.line} · R${ct.originRound} · @${escapeHtml(root.authorLogin)}</span>
                 ${sevBadge}
               </div>
-              <div class="thread-text">${escapeHtml(t.text)}</div>
+              <div class="thread-text">${escapeHtml(ct.summary)}</div>
               <div class="thread-actions">
-                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="resolveThread(${t.id})">resolve</button>` : ""}
-                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="deferThread(${t.id})">/defer</button>` : ""}
-                ${!t.resolved && !t.deferred && t.severity === "blocking" ? `<button class="btn btn-sm" onclick="toggleSeverity(${t.id}, 'non_blocking')">/non-blocking</button>` : ""}
-                ${!t.resolved && !t.deferred && t.severity === "non_blocking" ? `<button class="btn btn-sm btn-red" onclick="toggleSeverity(${t.id}, 'blocking')">/blocking</button>` : ""}
-                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="addReply(${t.id})">+reply (${t.replies})</button>` : ""}
+                ${canAct ? `<button class="btn btn-sm" onclick="resolveThread('${t.id}')">resolve</button>` : ""}
+                ${canAct ? `<button class="btn btn-sm" onclick="deferThread('${t.id}')">/defer</button>` : ""}
+                ${canAct && ct.severity !== "non_blocking" ? `<button class="btn btn-sm" onclick="overrideThread('${t.id}', 'non_blocking')">/non-blocking</button>` : ""}
+                ${canAct && ct.severity !== "blocking" ? `<button class="btn btn-sm btn-red" onclick="overrideThread('${t.id}', 'blocking')">/blocking</button>` : ""}
+                ${canAct ? `<button class="btn btn-sm" onclick="addReply('${t.id}')">+reply (${ct.humanReplyCount})</button>` : ""}
               </div>
             </div>`;
         }).join("");
       }
 
-      const statusTag = ev.tripped
-        ? `<span class="tag tag-amber">Circuit breaker tripped</span>`
-        : ev.gatePassed
-          ? `<span class="tag tag-green">Gate passing</span>`
-          : `<span class="tag tag-red">${ev.unresolvedBlocking.length} blocking left</span>`;
+      const statusTag = conv.circuitBreaker.tripped
+        ? `<span class="tag tag-amber">Sync recommended</span>`
+        : conv.currentRound === 0
+          ? `<span class="tag tag-muted">Waiting for initial review</span>`
+          : conv.unresolvedBlocking.length > 0
+            ? `<span class="tag tag-red">${conv.unresolvedBlocking.length} blocking left</span>`
+            : conv.unresolvedNeedsTriage.length > 0
+              ? `<span class="tag tag-amber">${conv.unresolvedNeedsTriage.length} to confirm</span>`
+              : conv.attention.waitingOn === "ready"
+                ? `<span class="tag tag-green">Ready to merge</span>`
+                : `<span class="tag tag-muted">Waiting on reviewer</span>`;
 
-      const attentionHtml = ev.gatePassed
-        ? `<strong>Ready to merge</strong> (<code>@alice</code>) — 0 blocking left`
-        : `<strong>Waiting on author:</strong> <code>@alice</code> — ${ev.unresolvedBlocking.length} unresolved blocking item(s)`;
+      const attentionText = `<strong>Next:</strong> ${escapeHtml(conv.attention.waitingOn)} (${conv.attention.actors.map((a) => `<code>@${escapeHtml(a)}</code>`).join(", ") || "TBD"}) — <em>${escapeHtml(conv.attention.reason)}</em>`;
 
-      const gateTitle = ev.gatePassed
-        ? (ev.unresolvedNits.length || ev.deferred.length)
-          ? `0 blocking left (${[ev.unresolvedNits.length ? `${ev.unresolvedNits.length} nit(s) ignored` : "", ev.deferred.length ? `${ev.deferred.length} deferred` : ""].filter(Boolean).join(", ")}) · Round ${state.round}`
-          : `Ready to converge · Round ${state.round}`
-        : `${ev.unresolvedBlocking.length} blocking item(s) left · Round ${state.round}`;
-
-      const breakerHtml = ev.tripped
+      const breakerHtml = conv.circuitBreaker.tripped
         ? `<div class="alert-breaker">
             <strong>Review circuit breaker tripped — switch from async comments to sync.</strong>
-            <ul style="margin:6px 0 6px 18px;padding:0;">${ev.breakerReasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
+            <ul style="margin:6px 0 6px 18px;padding:0;">${conv.circuitBreaker.reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
             <div class="muted">Next step: run a 5-min call and post <code>/sync-resolved</code>, push a direct commit, or <code>/defer</code> non-essential threads.</div>
           </div>`
-        : state.syncCleared
-          ? `<div class="alert-sync">Circuit breaker cleared via <code>/sync-resolved</code>: <em>${escapeHtml(state.syncNote)}</em></div>`
+        : conv.circuitBreaker.clearedBySync
+          ? `<div class="alert-sync">Circuit breaker cleared via <code>/sync-resolved</code>: <em>${escapeHtml(conv.circuitBreaker.syncNote || "")}</em></div>`
           : "";
 
-      const contractDone = ev.lockedContract.filter((t) => t.resolved || t.deferred).length;
-      const contractHtml = ev.lockedContract.length > 0
-        ? `<div class="section-h">Round 1 contract (${contractDone}/${ev.lockedContract.length})</div>` +
-          ev.lockedContract.map((t) => `
-            <div class="check-row ${(t.resolved || t.deferred) ? "done" : ""}">
-              <span class="mono">${(t.resolved || t.deferred) ? "[x]" : "[ ]"}</span>
-              <span class="tag ${t.deferred ? "tag-muted" : "tag-red"}">${t.deferred ? `deferred #${t.issueNumber}` : escapeHtml(t.label)}</span>
-              <span>${escapeHtml(t.text)}</span>
-              <span class="muted mono" style="margin-left:auto;">${escapeHtml(t.path)}:${t.line}</span>
-            </div>`).join("")
-        : "";
-
-      const laterBlocking = ev.unresolvedBlocking.filter((t) => !t.isLockedContract);
-      const laterBlockingHtml = laterBlocking.length > 0
-        ? `<div class="section-h">Blocking added in Round 2+ (${laterBlocking.length})</div>` +
-          laterBlocking.map((t) => `
+      const mustFixHtml = conv.unresolvedBlocking.length > 0
+        ? `<div class="section-h">Must fix (${conv.unresolvedBlocking.length})</div>` +
+          conv.unresolvedBlocking.map((ct) => `
             <div class="check-row">
               <span class="mono">[ ]</span>
-              <span class="tag tag-red">${escapeHtml(t.label)}</span>
-              <span>${escapeHtml(t.text)} ${t.scopeCreep ? '<span class="tag tag-amber">scope creep</span>' : ""}</span>
-              <span class="muted mono" style="margin-left:auto;">R${t.round}</span>
+              ${ct.label ? `<span class="tag tag-red">${escapeHtml(ct.label)}</span>` : ""}
+              <span>${escapeHtml(ct.summary)}</span>
+              <span class="muted mono" style="margin-left:auto;">${escapeHtml(ct.thread.path)}:${ct.thread.line}</span>
             </div>`).join("")
         : "";
 
-      const creepNits = ev.scopeCreep.filter((t) => t.severity === "non_blocking");
-      const creepHtml = creepNits.length > 0
-        ? `<div class="section-h">New in Round 2+ — non-blocking scope creep (${creepNits.length})</div>` +
-          creepNits.map((t) => `<div class="check-row"><span>${escapeHtml(t.text)}</span><span class="muted mono" style="margin-left:auto;">/defer</span></div>`).join("")
+      const triageHtml = conv.unresolvedNeedsTriage.length > 0
+        ? `<div class="section-h">Needs confirmation (${conv.unresolvedNeedsTriage.length})</div>` +
+          conv.unresolvedNeedsTriage.map((ct) => `
+            <div class="check-row">
+              <span class="mono">[ ]</span>
+              <span class="tag tag-amber">needs-triage</span>
+              <span>${escapeHtml(ct.summary)}</span>
+              <span class="muted mono" style="margin-left:auto;">/blocking or /non-blocking</span>
+            </div>`).join("")
         : "";
 
-      const nitsHtml = ev.unresolvedNits.length > 0
-        ? `<details style="margin-top:12px;" open><summary>Non-blocking / nits (${ev.unresolvedNits.length}) — ignored by gate</summary>
-            <div style="margin-top:8px;">${ev.unresolvedNits.map((t) => `<div class="check-row"><span class="tag tag-muted">${escapeHtml(t.label)}</span><span>${escapeHtml(t.text)}</span></div>`).join("")}</div>
+      const deferredHtml = conv.deferredThreads.length > 0
+        ? `<details style="margin-top:10px;"><summary>Deferred to follow-up issues (${conv.deferredThreads.length})</summary>
+            <div style="margin-top:6px;">${conv.deferredThreads.map((ct) => `<div class="check-row done"><span class="mono">[x]</span><span>${escapeHtml(ct.summary)} → #${ct.deferredIssueNumber}</span></div>`).join("")}</div>
           </details>`
         : "";
 
-      const aiHtml = ev.aiSuppressed.length > 0
-        ? `<p class="muted" style="margin-top:10px;"><em>AI bot policy capped <strong>${ev.aiSuppressed.length}</strong> non-critical bot comment(s) after Round ${AI_MAX_ROUNDS}.</em></p>`
+      const nitsHtml = conv.unresolvedNonBlocking.length > 0
+        ? `<details style="margin-top:10px;" open><summary>Non-blocking / nits (${conv.unresolvedNonBlocking.length})</summary>
+            <div style="margin-top:6px;">${conv.unresolvedNonBlocking.map((ct) => `<div class="check-row">${ct.isBotOrigin ? '<span class="tag tag-muted">bot</span>' : ""}${ct.label && ct.label !== "non-blocking" ? `<span class="tag tag-muted">${escapeHtml(ct.label)}</span>` : ""}<span>${escapeHtml(ct.summary)}</span></div>`).join("")}</div>
+          </details>`
         : "";
 
-      const gateHtml = `
-        <div class="gate-box ${ev.gatePassed ? "gate-pass" : "gate-fail"}">
-          <div>
-            <strong>PR Truce Gate — ${ev.gatePassed ? "Passing" : "Action required"}</strong>
-            <div class="muted">${escapeHtml(gateTitle)}</div>
-          </div>
-          <span class="tag ${ev.gatePassed ? "tag-green" : "tag-red"}">${ev.gatePassed ? "PASS" : "BLOCKED"}</span>
-        </div>`;
+      const resolvedHtml = conv.resolvedThreads.length > 0
+        ? `<details style="margin-top:10px;"><summary>Resolved (${conv.resolvedThreads.length})</summary>
+            <div style="margin-top:6px;">${conv.resolvedThreads.map((ct) => `<div class="check-row done"><span class="mono">[x]</span><span>${escapeHtml(ct.summary)}</span></div>`).join("")}</div>
+          </details>`
+        : "";
+
+      const aiHtml = conv.aiSuppressedThreads.length > 0
+        ? `<p class="muted" style="margin-top:10px;"><em>AI bot policy capped <strong>${conv.aiSuppressedThreads.length}</strong> non-critical bot comment(s) after Round ${cfg.ai_bot_policy.max_rounds}.</em></p>`
+        : "";
+
+      const gateHtml = state.mode === "gate"
+        ? `<div class="gate-box ${conv.gate.passed ? "gate-pass" : "gate-fail"}">
+            <div>
+              <strong>${escapeHtml(conv.gate.checkName)} — ${conv.gate.passed ? "Passing" : "Action required"}</strong>
+              <div class="muted">${escapeHtml(conv.gate.title)}</div>
+            </div>
+            <span class="tag ${conv.gate.passed ? "tag-green" : "tag-red"}">${conv.gate.passed ? "PASS" : "BLOCKED"}</span>
+          </div>`
+        : `<div class="muted" style="margin-top:12px;"><em>Summary mode active — no Check Run enforced. Switch mode to <code>gate</code> above to preview branch protection checks.</em></div>`;
 
       document.getElementById("dashboardView").innerHTML = `
         <div class="dash-title">
-          <span>PR Truce <span class="muted mono" style="font-weight:400;">· Round ${state.round}/${MAX_ROUNDS}</span></span>
+          <span>PR Truce <span class="muted mono" style="font-weight:400;">· ${conv.currentRound === 0 ? "Waiting for initial review" : `Round ${conv.currentRound}/${MAX_ROUNDS}`}</span></span>
           ${statusTag}
         </div>
-        <div style="font-size:13px;margin-bottom:3px;">${attentionHtml}</div>
-        <div class="muted"><strong>Gate (<code>PR Truce Gate</code>):</strong> ${escapeHtml(gateTitle)}</div>
+        <div style="font-size:13px;margin-bottom:4px;">${attentionText}</div>
         ${breakerHtml}
-        ${contractHtml}
-        ${laterBlockingHtml}
-        ${creepHtml}
+        ${mustFixHtml}
+        ${triageHtml}
+        ${deferredHtml}
         ${nitsHtml}
+        ${resolvedHtml}
         ${aiHtml}
         ${gateHtml}
+        <details style="margin-top:12px;"><summary>View raw sticky comment Markdown</summary>
+          <pre class="md-preview">${escapeHtml(rawMarkdown)}</pre>
+        </details>
       `;
 
       const issueEl = document.getElementById("issueList");
@@ -551,49 +693,98 @@
       }
     }
 
-    window.resolveThread = (id) => { const t = state.threads.find((x) => x.id === id); if (t) { t.resolved = true; render(); } };
+    function ensureRoundAtLeastOne() {
+      if (state.round === 0) state.round = 1;
+    }
+
+    window.resolveThread = (id) => {
+      const t = state.threads.find((x) => x.id === id);
+      if (t) { t.isResolved = true; render(); }
+    };
     window.deferThread = (id) => {
       const t = state.threads.find((x) => x.id === id);
-      if (t && !t.deferred) {
-        const num = nextIssueNum++;
-        t.deferred = true; t.severity = "non_blocking"; t.issueNumber = num;
-        state.issues.unshift({ number: num, title: t.text, path: t.path, line: t.line });
-        render();
-      }
+      if (!t) return;
+      const num = nextIssueNum++;
+      const url = `https://github.com/acme/payments-api/issues/${num}`;
+      const ts = tsAt(state.round * 60 + t.comments.length + 5);
+      t.comments.push(
+        { id: String(nextCommentId++), authorLogin: "bob", authorIsBot: false, authorAssociation: "MEMBER", body: "/defer", createdAt: ts },
+        { id: String(nextCommentId++), authorLogin: "github-actions[bot]", authorIsBot: true, body: `${window.PrTruceCore.formatDeferReceiptMarker(num, url)}\nDeferred to #${num}.`, createdAt: ts },
+      );
+      state.issues.unshift({ number: num, title: t.comments[0].body.slice(0, 64), path: t.path, line: t.line });
+      render();
     };
-    window.toggleSeverity = (id, sev) => {
+    window.overrideThread = (id, sev) => {
       const t = state.threads.find((x) => x.id === id);
-      if (t) { t.severity = sev; t.label = sev === "blocking" ? "blocking" : "non-blocking"; render(); }
+      if (!t) return;
+      const cmd = sev === "blocking" ? "/blocking" : "/non-blocking";
+      t.comments.push({
+        id: String(nextCommentId++),
+        authorLogin: "bob",
+        authorIsBot: false,
+        authorAssociation: "MEMBER",
+        body: cmd,
+        createdAt: tsAt(state.round * 60 + t.comments.length + 5),
+      });
+      render();
     };
     window.addReply = (id) => {
       const t = state.threads.find((x) => x.id === id);
-      if (t) { t.replies += 1; state.syncCleared = false; render(); }
+      if (!t) return;
+      const actor = t.comments.length % 2 === 1 ? "alice" : "bob";
+      t.comments.push({
+        id: String(nextCommentId++),
+        authorLogin: actor,
+        authorIsBot: false,
+        authorAssociation: "MEMBER",
+        body: "Following up on this thread",
+        createdAt: tsAt(state.round * 60 + t.comments.length + 5),
+      });
+      render();
     };
 
     document.getElementById("btnAddBlocking").onclick = () => {
+      ensureRoundAtLeastOne();
       const s = pick(BLOCKING_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "blocking", label: "blocking", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
+      state.threads.push(makeThread({ path: s.path, line: s.line, author: "bob", body: s.body, round: state.round, reviewState: "CHANGES_REQUESTED" }));
       render();
     };
     document.getElementById("btnAddNit").onclick = () => {
+      ensureRoundAtLeastOne();
       const s = pick(NIT_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "non_blocking", label: "nit", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
+      state.threads.push(makeThread({ path: s.path, line: s.line, author: "bob", body: s.body, round: state.round, reviewState: "COMMENTED" }));
       render();
     };
-    document.getElementById("btnAddCreep").onclick = () => {
-      if (state.round < 2) state.round = 2;
-      const s = pick(CREEP_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: true, replies: 1 });
+    document.getElementById("btnAddTriage").onclick = () => {
+      ensureRoundAtLeastOne();
+      const s = pick(TRIAGE_SAMPLES, nextThreadId);
+      state.threads.push(makeThread({ path: s.path, line: s.line, author: "bob", body: s.body, round: state.round, reviewState: "COMMENTED" }));
       render();
     };
     document.getElementById("btnAddAi").onclick = () => {
       if (state.round < 3) state.round = 3;
       const s = pick(AI_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "coderabbitai[bot]", isBot: true, severity: "non_blocking", label: "nitpick", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
+      state.threads.push(makeThread({ path: s.path, line: s.line, author: "coderabbitai[bot]", isBot: true, body: s.body, round: state.round, reviewState: "COMMENTED" }));
       render();
     };
-    document.getElementById("btnPushRound").onclick = () => { state.round += 1; state.syncCleared = false; render(); };
-    document.getElementById("btnSync").onclick = () => { state.syncCleared = true; state.syncNote = "Aligned on a 5-min call; keeping current signature for v1"; render(); };
+    document.getElementById("btnPushRound").onclick = () => { state.round += 1; render(); };
+    document.getElementById("btnSync").onclick = () => {
+      state.breakerEnabled = true;
+      document.getElementById("cfgBreaker").checked = true;
+      state.syncComments.push({
+        id: String(nextCommentId++),
+        authorLogin: "bob",
+        authorIsBot: false,
+        authorAssociation: "MEMBER",
+        body: "/sync-resolved Aligned on a 5-min call; keeping current signature for v1",
+        createdAt: tsAt(state.round * 60 + 40),
+      });
+      render();
+    };
+
+    document.getElementById("cfgMode").onchange = (e) => { state.mode = e.target.value; render(); };
+    document.getElementById("cfgBreaker").onchange = (e) => { state.breakerEnabled = e.target.checked; render(); };
+    document.getElementById("cfgFailTriage").onchange = (e) => { state.failOnNeedsTriage = e.target.checked; render(); };
 
     document.querySelectorAll("[data-preset]").forEach((btn) => { btn.onclick = () => loadPreset(btn.dataset.preset); });
     document.getElementById("themeToggle").onclick = (e) => {

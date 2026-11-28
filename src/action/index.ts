@@ -104,15 +104,13 @@ export async function runAction(): Promise<void> {
   const eventName = process.env.GITHUB_EVENT_NAME ?? "";
   const payload = readEventPayload();
 
-  // Ignore comments authored by PR Truce / GitHub Actions itself to prevent self-trigger loops
-  const commentAuthorType: string | undefined = payload.comment?.user?.type;
+  // Ignore comments authored by PR Truce itself to prevent self-trigger loops
   const commentBody: string = payload.comment?.body ?? "";
   if (
     (eventName === "issue_comment" || eventName === "pull_request_review_comment") &&
     (commentBody.includes(DASHBOARD_MARKER) ||
       commentBody.includes(DEFER_ERROR_MARKER) ||
-      commentBody.includes("<!-- pr-truce:deferred") ||
-      (commentAuthorType === "Bot" && commentBody.includes("PR Truce")))
+      commentBody.includes("<!-- pr-truce:deferred"))
   ) {
     console.log("[pr-truce] Ignoring own bot comment event.");
     return;
@@ -139,6 +137,13 @@ export async function runAction(): Promise<void> {
 
   // Fetch PR snapshot first so config is read securely from the PR's base branch
   let pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
+  if (pr.state !== "OPEN") {
+    console.log(`[pr-truce] Skipping PR #${pr.number} because state is ${pr.state}.`);
+    return;
+  }
+
+  const trustedActorLogin = await client.fetchViewerLogin().catch(() => undefined);
+
   const config = await loadTrustedConfig(
     client,
     owner,
@@ -150,7 +155,7 @@ export async function runAction(): Promise<void> {
   );
 
   // Reconcile ALL unresolved threads with pending `/defer` requests on every run
-  // (immune to cancel-in-progress races, edited comments, and prior transient failures)
+  // (immune to missed events, edited comments, and prior transient failures)
   if (config.defer.enabled) {
     let needsSnapshotRefresh = false;
 
@@ -159,7 +164,9 @@ export async function runAction(): Promise<void> {
       const root = targetThread.comments[0];
       if (!root) continue;
 
-      const inspection = inspectThreadDeferState(targetThread, pr.authorLogin, config);
+      const inspection = inspectThreadDeferState(targetThread, pr.authorLogin, config, {
+        trustedActorLogin,
+      });
       if (inspection.kind === "none" || !inspection.deferComment) continue;
 
       const rootCommentId = Number.parseInt(root.id, 10);
@@ -291,7 +298,7 @@ export async function runAction(): Promise<void> {
   }
 
   // Evaluate convergence state machine
-  const state = evaluateConvergence(pr, config);
+  const state = evaluateConvergence(pr, config, { trustedActorLogin });
   const dashboardMarkdown = renderDashboard(state, config);
 
   console.log(
@@ -315,7 +322,9 @@ export async function runAction(): Promise<void> {
 
     // 2. Update single sticky dashboard comment (gracefully degrade on fork PR read-only token 403)
     await client
-      .upsertStickyDashboard(owner, repo, prNumber, dashboardMarkdown, DASHBOARD_MARKER)
+      .upsertStickyDashboard(owner, repo, prNumber, dashboardMarkdown, DASHBOARD_MARKER, {
+        actorLogin: trustedActorLogin,
+      })
       .catch((err) => {
         if (isPermissionDeniedError(err)) {
           console.warn(

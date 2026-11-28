@@ -549,4 +549,93 @@ describe("evaluateConvergence", () => {
     expect(state.pingPongThreads).toHaveLength(0);
     expect(state.circuitBreaker.tripped).toBe(false);
   });
+
+  it("supports gate.fail_on_needs_triage, waits for newly requested reviewers, and ignores fenced /sync-resolved", () => {
+    const pr = basePr({
+      requestedReviewers: ["bob", "carol"],
+      commits: [
+        { sha: "c1", committedAt: "2026-11-20T09:05:00Z" },
+        { sha: "c2", committedAt: "2026-11-20T11:00:00Z" },
+        { sha: "c3", committedAt: "2026-11-20T13:00:00Z" },
+        { sha: "c4", committedAt: "2026-11-20T15:00:00Z" },
+      ],
+      reviews: [
+        { id: "r1", authorLogin: "bob", authorIsBot: false, state: "APPROVED", submittedAt: "2026-11-20T10:00:00Z", body: "LGTM" },
+        { id: "r2", authorLogin: "bob", authorIsBot: false, state: "COMMENTED", submittedAt: "2026-11-20T12:00:00Z", body: "" },
+        { id: "r3", authorLogin: "bob", authorIsBot: false, state: "COMMENTED", submittedAt: "2026-11-20T14:00:00Z", body: "" },
+        { id: "r4", authorLogin: "bob", authorIsBot: false, state: "COMMENTED", submittedAt: "2026-11-20T16:00:00Z", body: "" },
+      ],
+      threads: [
+        {
+          id: "t-triage",
+          path: "src/limit.ts",
+          line: 10,
+          isResolved: false,
+          comments: [
+            {
+              id: "cm1",
+              authorLogin: "bob",
+              authorIsBot: false,
+              body: "Does this handle empty buckets?",
+              createdAt: "2026-11-20T16:00:00Z",
+              reviewState: "COMMENTED",
+            },
+          ],
+        },
+      ],
+      issueComments: [
+        {
+          id: "ic-fenced",
+          authorLogin: "bob",
+          authorIsBot: false,
+          authorAssociation: "MEMBER",
+          body: "Example command:\n```\n/sync-resolved not real\n```",
+          createdAt: "2026-11-20T16:30:00Z",
+        },
+      ],
+    });
+
+    const strictTriageCfg = mergeConfig({
+      mode: "gate",
+      gate: { fail_on_needs_triage: true },
+      circuit_breaker: { enabled: true },
+    });
+    const triageState = evaluateConvergence(pr, strictTriageCfg);
+    expect(triageState.gate.passed).toBe(false);
+    expect(triageState.gate.title).toContain("awaiting confirmation");
+
+    // Once triage is resolved, PR still waits on newly requested reviewer 'carol'
+    const resolvedTriagePr = {
+      ...pr,
+      threads: [{ ...pr.threads[0]!, isResolved: true }],
+    };
+    const waitingCarol = evaluateConvergence(resolvedTriagePr, strictTriageCfg);
+    expect(waitingCarol.attention.waitingOn).toBe("reviewer");
+    expect(waitingCarol.attention.actors).toEqual(["carol"]);
+
+    // Fenced /sync-resolved must not clear a tripped circuit breaker
+    const blockingPr = {
+      ...pr,
+      threads: [
+        {
+          id: "t-block",
+          path: "src/limit.ts",
+          line: 12,
+          isResolved: false,
+          comments: [
+            {
+              id: "cm2",
+              authorLogin: "bob",
+              authorIsBot: false,
+              body: "blocking: handle overflow",
+              createdAt: "2026-11-20T10:00:00Z",
+              reviewState: "CHANGES_REQUESTED" as const,
+            },
+          ],
+        },
+      ],
+    };
+    const stillTripped = evaluateConvergence(blockingPr, strictTriageCfg);
+    expect(stillTripped.circuitBreaker.tripped).toBe(true);
+  });
 });

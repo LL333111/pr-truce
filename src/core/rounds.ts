@@ -221,9 +221,10 @@ export function computeAttentionState(
 
     if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") {
       const ms = toMs(r.submittedAt);
-      const prev = latestDecisionByReviewer.get(r.authorLogin);
+      const reviewerKey = r.authorLogin.toLowerCase();
+      const prev = latestDecisionByReviewer.get(reviewerKey);
       if (!prev || ms >= prev.at) {
-        latestDecisionByReviewer.set(r.authorLogin, { state: r.state, at: ms });
+        latestDecisionByReviewer.set(reviewerKey, { state: r.state, at: ms });
       }
     }
   }
@@ -232,12 +233,17 @@ export function computeAttentionState(
   const requestedReviewers = pr.requestedReviewers.filter(
     (r) => r.toLowerCase() !== authorLower,
   );
+  const pendingRequestedReviewers = requestedReviewers.filter(
+    (r) => latestDecisionByReviewer.get(r.toLowerCase())?.state !== "APPROVED",
+  );
   const candidateReviewers =
-    requestedReviewers.length > 0
-      ? requestedReviewers
-      : humanReviewers.length > 0
-        ? humanReviewers
-        : [];
+    pendingRequestedReviewers.length > 0
+      ? pendingRequestedReviewers
+      : requestedReviewers.length > 0
+        ? requestedReviewers
+        : humanReviewers.length > 0
+          ? humanReviewers
+          : [];
 
   const hasHumanApproval = Array.from(latestDecisionByReviewer.values()).some(
     (r) => r.state === "APPROVED",
@@ -246,12 +252,14 @@ export function computeAttentionState(
     (r) => r.state === "CHANGES_REQUESTED",
   );
 
-  // Ready to merge if approved, no unresolved blocking or triage threads, no active REQUEST_CHANGES
+  // Ready to merge if approved, no unresolved blocking or triage threads, no active REQUEST_CHANGES,
+  // and no pending re-requested reviewers
   if (
     hasHumanApproval &&
     unresolvedBlocking.length === 0 &&
     unresolvedNeedsTriage.length === 0 &&
-    !hasActiveRequestChanges
+    !hasActiveRequestChanges &&
+    pendingRequestedReviewers.length === 0
   ) {
     return {
       waitingOn: "ready",

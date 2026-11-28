@@ -7366,9 +7366,12 @@ var require_dist = __commonJS({
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // src/core/config.ts
 var import_yaml = __toESM(require_dist(), 1);
+
+// src/core/defaults.ts
 var DEFAULT_CONFIG = {
   mode: "summary",
   max_rounds: 3,
@@ -7433,7 +7436,8 @@ var DEFAULT_CONFIG = {
   },
   gate: {
     check_name: "PR Truce Gate",
-    fail_on_circuit_breaker: false
+    fail_on_circuit_breaker: false,
+    fail_on_needs_triage: false
   },
   dashboard: {
     show_footer: true
@@ -7511,6 +7515,10 @@ function mergeConfig(partial) {
       fail_on_circuit_breaker: asBoolean(
         input.gate?.fail_on_circuit_breaker,
         DEFAULT_CONFIG.gate.fail_on_circuit_breaker
+      ),
+      fail_on_needs_triage: asBoolean(
+        input.gate?.fail_on_needs_triage,
+        DEFAULT_CONFIG.gate.fail_on_needs_triage
       )
     },
     dashboard: {
@@ -7518,6 +7526,8 @@ function mergeConfig(partial) {
     }
   };
 }
+
+// src/core/config.ts
 var SCHEMA_SPEC = {
   mode: "string",
   max_rounds: "number",
@@ -7547,7 +7557,8 @@ var SCHEMA_SPEC = {
   },
   gate: {
     check_name: "string",
-    fail_on_circuit_breaker: "boolean"
+    fail_on_circuit_breaker: "boolean",
+    fail_on_needs_triage: "boolean"
   },
   dashboard: {
     show_footer: "boolean"
@@ -7631,6 +7642,17 @@ function isBotAccount(login, isBotFlag) {
 function normalizeBotLogin(login) {
   return login.toLowerCase().replace(/\[bot\]$/, "");
 }
+function stripQuotedAndFenced(body) {
+  return body.replace(/```[\s\S]*?```/g, "").replace(/~~~[\s\S]*?~~~/g, "").replace(/^[ \t]*>.*$/gm, "");
+}
+function isTrustedReceiptAuthor(comment, config, trustedActorLogin) {
+  if (trustedActorLogin && comment.authorLogin.toLowerCase() === trustedActorLogin.toLowerCase()) {
+    return true;
+  }
+  const isBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
+  if (!isBot) return false;
+  return config ? !isKnownBot(comment.authorLogin, comment.authorIsBot, config) : true;
+}
 function isAuthorizedForSeverityOverride(params) {
   const requesterLower = params.requester.toLowerCase();
   const threadAuthorLower = params.threadAuthor.toLowerCase();
@@ -7647,12 +7669,61 @@ function isAuthorizedForSeverityOverride(params) {
   if (params.threadAuthorIsBot) return isMaintainer || isPrAuthor;
   return isMaintainer && !isPrAuthor;
 }
+function isAuthorizedToDefer(params) {
+  const requesterLower = params.requester.toLowerCase();
+  const prAuthorLower = params.prAuthor.toLowerCase();
+  const threadAuthorLower = params.threadAuthor.toLowerCase();
+  const isMaintainer = Boolean(
+    params.authorAssociation && MAINTAINER_ASSOCIATIONS.has(params.authorAssociation.toUpperCase())
+  );
+  if (params.allowedAuthors === "anyone") {
+    return { allowed: true, reason: "Any participant may defer" };
+  }
+  if (params.allowedAuthors === "maintainer") {
+    if (!isMaintainer) {
+      return {
+        allowed: false,
+        reason: `Only repository maintainers/collaborators can confirm \`/defer\` (got association: ${params.authorAssociation ?? "none"}).`
+      };
+    }
+    if (!params.threadAuthorIsBot && requesterLower === prAuthorLower) {
+      return {
+        allowed: false,
+        reason: "PR authors cannot self-defer human review threads; ask the reviewer or another maintainer to confirm `/defer`."
+      };
+    }
+    return { allowed: true, reason: "Confirmed by repository maintainer" };
+  }
+  if (params.threadAuthorIsBot) {
+    if (isMaintainer || requesterLower === prAuthorLower) {
+      return { allowed: true, reason: "Bot suggestion deferred by PR author or maintainer" };
+    }
+    return {
+      allowed: false,
+      reason: "Only a maintainer or the PR author can defer a bot comment."
+    };
+  }
+  if (requesterLower === prAuthorLower) {
+    return {
+      allowed: false,
+      reason: "PR authors cannot self-defer human review comments; ask the reviewer or a maintainer to reply `/defer`."
+    };
+  }
+  if (requesterLower === threadAuthorLower || isMaintainer) {
+    return { allowed: true, reason: "Confirmed by thread reviewer or maintainer" };
+  }
+  return {
+    allowed: false,
+    reason: "Only the thread reviewer or a repository maintainer/collaborator can confirm `/defer`."
+  };
+}
 var SLASH_BLOCKING_RE = /(?:^|\r?\n)\s*\/blocking(?:\s|$)/i;
 var SLASH_NON_BLOCKING_RE = /(?:^|\r?\n)\s*\/non-blocking(?:\s|$)/i;
 var SLASH_DEFER_RE = /(?:^|\r?\n)\s*\/defer(?:[ \t]+([^\r\n]*))?(?=\r?\n|$)/i;
 var CONVENTIONAL_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?([a-zA-Z][a-zA-Z0-9_-]{1,20})(?:\s*\(([^)]+)\))?\s*(?:\*\*|\*)?\s*(?::(?:\*\*|\*)?\s+|[—–]\s+|\s+-\s+)(.+)/;
 var BRACKET_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?\[([^\]]{2,30})\]\s*[:\-—–]?\s*(.+)/;
-var AI_CRITICAL_BADGE_RE = /(?:potential issue|critical|security|vulnerability|bug|error|race condition|data loss|🔴|🚨)/i;
+var AI_CRITICAL_BADGE_RE = /(?:(?<![a-zA-Z0-9])(?:potential issue|critical|security|vulnerability|bug|error|race condition|data loss)(?![a-zA-Z0-9])|🔴|🚨)/i;
+var AI_EXPLICIT_NIT_BADGE_RE = /^\s*[_*`>\s]*(?:🧹|🛠️|💡|📝|✨)?\s*(?:nitpick|nit|refactor suggestion|style suggestion|minor suggestion)(?![a-zA-Z0-9])/i;
 function isKnownBot(login, _isBotFlag, config) {
   const norm = normalizeBotLogin(login);
   return config.ai_bot_policy.known_bots.some((bot) => normalizeBotLogin(bot) === norm);
@@ -7672,16 +7743,28 @@ function parseExplicitDecorations(text) {
   }
   return null;
 }
-function findLastSlashOverride(comments, ctx) {
+function reduceThreadCommands(thread, config, options = {}) {
+  const root = thread.comments[0];
+  if (!root) {
+    return {
+      override: null,
+      isDeferred: false,
+      deferPending: false,
+      pendingDefer: null
+    };
+  }
+  const threadAuthorIsBot = isBotAccount(root.authorLogin, root.authorIsBot) || isKnownBot(root.authorLogin, root.authorIsBot, config);
   let override = null;
   let isDeferred = false;
   let deferredIssueNumber;
   let deferredIssueUrl;
   let deferPending = false;
-  for (const comment of comments) {
+  let activeReceipt;
+  let pendingDefer = null;
+  for (let i = 0; i < thread.comments.length; i += 1) {
+    const comment = thread.comments[i];
     const body = comment.body ?? "";
-    const commentIsBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
-    if (commentIsBot) {
+    if (isTrustedReceiptAuthor(comment, config, options.trustedActorLogin)) {
       DEFER_RECEIPT_RE.lastIndex = 0;
       let receiptMatch = null;
       let current;
@@ -7689,60 +7772,95 @@ function findLastSlashOverride(comments, ctx) {
         receiptMatch = current;
       }
       if (receiptMatch) {
-        const issueNum = Number.parseInt(receiptMatch[1] ?? "", 10);
+        const issueNumber = Number.parseInt(receiptMatch[1] ?? "", 10);
         const issueUrl = receiptMatch[2] ?? "";
-        if (Number.isFinite(issueNum) && issueUrl.length > 0) {
+        if (Number.isFinite(issueNumber) && issueUrl.length > 0) {
+          activeReceipt = { issueNumber, issueUrl, commentIndex: i };
           isDeferred = true;
           override = "non_blocking";
-          deferredIssueNumber = issueNum;
+          deferredIssueNumber = issueNumber;
           deferredIssueUrl = issueUrl;
+          pendingDefer = null;
           deferPending = false;
+          continue;
         }
       }
-      continue;
+      if (body.includes(DEFER_ERROR_MARKER)) {
+        pendingDefer = null;
+        if (body.includes("Could not defer this thread:")) {
+          deferPending = false;
+        }
+        continue;
+      }
+      if (isBotAccount(comment.authorLogin, comment.authorIsBot)) {
+        continue;
+      }
     }
     if (body.includes(DEFER_ERROR_MARKER) || body.includes(DASHBOARD_COMMENT_MARKER)) {
       continue;
     }
-    if (SLASH_DEFER_RE.test(body)) {
+    const commandText = stripQuotedAndFenced(body);
+    const deferMatch = commandText.match(SLASH_DEFER_RE);
+    if (deferMatch) {
+      pendingDefer = {
+        comment,
+        customTitle: deferMatch[1]?.trim() || void 0
+      };
       if (!isDeferred) {
-        deferPending = true;
+        deferPending = options.prAuthor ? isAuthorizedToDefer({
+          requester: comment.authorLogin,
+          prAuthor: options.prAuthor,
+          threadAuthor: root.authorLogin,
+          threadAuthorIsBot,
+          authorAssociation: comment.authorAssociation,
+          allowedAuthors: config.defer.allowed_authors
+        }).allowed : true;
       }
-    } else if (SLASH_NON_BLOCKING_RE.test(body)) {
-      if (isAuthorizedForSeverityOverride({
-        command: "non_blocking",
-        requester: comment.authorLogin,
-        prAuthor: ctx.prAuthor,
-        threadAuthor: ctx.threadAuthor,
-        threadAuthorIsBot: ctx.threadAuthorIsBot,
-        authorAssociation: comment.authorAssociation
-      })) {
-        override = "non_blocking";
-        isDeferred = false;
-        deferredIssueNumber = void 0;
-        deferredIssueUrl = void 0;
-        deferPending = false;
-      }
-    } else if (SLASH_BLOCKING_RE.test(body)) {
-      if (isAuthorizedForSeverityOverride({
-        command: "blocking",
-        requester: comment.authorLogin,
-        prAuthor: ctx.prAuthor,
-        threadAuthor: ctx.threadAuthor,
-        threadAuthorIsBot: ctx.threadAuthorIsBot,
-        authorAssociation: comment.authorAssociation
-      })) {
-        override = "blocking";
-        isDeferred = false;
-        deferredIssueNumber = void 0;
-        deferredIssueUrl = void 0;
-        deferPending = false;
-      }
+      continue;
+    }
+    if (SLASH_NON_BLOCKING_RE.test(commandText) && isAuthorizedForSeverityOverride({
+      command: "non_blocking",
+      requester: comment.authorLogin,
+      prAuthor: options.prAuthor,
+      threadAuthor: root.authorLogin,
+      threadAuthorIsBot,
+      authorAssociation: comment.authorAssociation
+    })) {
+      override = "non_blocking";
+      isDeferred = false;
+      deferredIssueNumber = void 0;
+      deferredIssueUrl = void 0;
+      activeReceipt = void 0;
+      pendingDefer = null;
+      deferPending = false;
+    } else if (SLASH_BLOCKING_RE.test(commandText) && isAuthorizedForSeverityOverride({
+      command: "blocking",
+      requester: comment.authorLogin,
+      prAuthor: options.prAuthor,
+      threadAuthor: root.authorLogin,
+      threadAuthorIsBot,
+      authorAssociation: comment.authorAssociation
+    })) {
+      override = "blocking";
+      isDeferred = false;
+      deferredIssueNumber = void 0;
+      deferredIssueUrl = void 0;
+      activeReceipt = void 0;
+      pendingDefer = null;
+      deferPending = false;
     }
   }
-  return { override, isDeferred, deferredIssueNumber, deferredIssueUrl, deferPending };
+  return {
+    override,
+    isDeferred,
+    deferredIssueNumber,
+    deferredIssueUrl,
+    deferPending,
+    activeReceipt,
+    pendingDefer
+  };
 }
-function classifyThread(thread, originRound, config, prAuthor) {
+function classifyThread(thread, originRound, config, prAuthor, options = {}) {
   const root = thread.comments[0];
   if (!root) {
     return {
@@ -7756,12 +7874,10 @@ function classifyThread(thread, originRound, config, prAuthor) {
     };
   }
   const isBotOrigin = isKnownBot(root.authorLogin, root.authorIsBot, config);
-  const threadAuthorIsBot = isBotOrigin || isBotAccount(root.authorLogin, root.authorIsBot);
   const summary = extractSummary(root.body);
-  const { override, isDeferred, deferredIssueNumber, deferredIssueUrl, deferPending } = findLastSlashOverride(thread.comments, {
+  const { override, isDeferred, deferredIssueNumber, deferredIssueUrl, deferPending } = reduceThreadCommands(thread, config, {
     prAuthor,
-    threadAuthor: root.authorLogin,
-    threadAuthorIsBot
+    trustedActorLogin: options.trustedActorLogin
   });
   if (override) {
     return {
@@ -7837,9 +7953,10 @@ function classifyThread(thread, originRound, config, prAuthor) {
     }
   }
   if (isBotOrigin && config.ai_bot_policy.enabled) {
+    const looksExplicitNit = severity === "non_blocking" || AI_EXPLICIT_NIT_BADGE_RE.test(firstLine);
     const looksCritical = AI_CRITICAL_BADGE_RE.test(root.body);
     if (severity === "blocking") {
-    } else if (looksCritical) {
+    } else if (!looksExplicitNit && looksCritical) {
       severity = "blocking";
       label = label ?? "ai-issue";
       reason = "AI reviewer flagged potential bug/security issue";
@@ -8052,9 +8169,10 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config, unres
     humanReviewersSet.add(r.authorLogin);
     if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") {
       const ms = toMs(r.submittedAt);
-      const prev = latestDecisionByReviewer.get(r.authorLogin);
+      const reviewerKey = r.authorLogin.toLowerCase();
+      const prev = latestDecisionByReviewer.get(reviewerKey);
       if (!prev || ms >= prev.at) {
-        latestDecisionByReviewer.set(r.authorLogin, { state: r.state, at: ms });
+        latestDecisionByReviewer.set(reviewerKey, { state: r.state, at: ms });
       }
     }
   }
@@ -8062,14 +8180,17 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config, unres
   const requestedReviewers = pr.requestedReviewers.filter(
     (r) => r.toLowerCase() !== authorLower
   );
-  const candidateReviewers = requestedReviewers.length > 0 ? requestedReviewers : humanReviewers.length > 0 ? humanReviewers : [];
+  const pendingRequestedReviewers = requestedReviewers.filter(
+    (r) => latestDecisionByReviewer.get(r.toLowerCase())?.state !== "APPROVED"
+  );
+  const candidateReviewers = pendingRequestedReviewers.length > 0 ? pendingRequestedReviewers : requestedReviewers.length > 0 ? requestedReviewers : humanReviewers.length > 0 ? humanReviewers : [];
   const hasHumanApproval = Array.from(latestDecisionByReviewer.values()).some(
     (r) => r.state === "APPROVED"
   );
   const hasActiveRequestChanges = Array.from(latestDecisionByReviewer.values()).some(
     (r) => r.state === "CHANGES_REQUESTED"
   );
-  if (hasHumanApproval && unresolvedBlocking.length === 0 && unresolvedNeedsTriage.length === 0 && !hasActiveRequestChanges) {
+  if (hasHumanApproval && unresolvedBlocking.length === 0 && unresolvedNeedsTriage.length === 0 && !hasActiveRequestChanges && pendingRequestedReviewers.length === 0) {
     return {
       waitingOn: "ready",
       actors: [pr.authorLogin],
@@ -8163,7 +8284,7 @@ function findLatestSyncResolution(pr, config) {
     );
     const isReviewer = humanReviewers.has(commenterLower);
     if (!isMaintainer && !isReviewer) continue;
-    const match = comment.body.match(SYNC_RESOLVED_RE);
+    const match = stripQuotedAndFenced(comment.body).match(SYNC_RESOLVED_RE);
     if (match) {
       const ms = toMs2(comment.createdAt);
       if (!latest || ms > latest.ms) {
@@ -8177,7 +8298,7 @@ function findLatestSyncResolution(pr, config) {
   }
   return latest;
 }
-function evaluateConvergence(pr, config) {
+function evaluateConvergence(pr, config, options = {}) {
   const milestones = computeRoundMilestones(pr, config);
   const currentRound = milestones.length;
   const completeness = pr.completeness ?? {
@@ -8202,7 +8323,7 @@ function evaluateConvergence(pr, config) {
   const classifiedThreads = pr.threads.map((thread) => {
     const root = thread.comments[0];
     const originRound = root ? resolveThreadOriginRound(root.createdAt, milestones) : Math.max(1, currentRound);
-    const cls = classifyThread(thread, originRound, config, pr.authorLogin);
+    const cls = classifyThread(thread, originRound, config, pr.authorLogin, options);
     const isPostRoundOne = originRound > config.lock_contract_round;
     const isLockedContractItem = cls.severity === "blocking" && originRound <= config.lock_contract_round;
     const isScopeCreep = hasCommitFileData && isPostRoundOne && !thread.isResolved && !cls.isDeferred && !filesModifiedAfterLock.has(thread.path);
@@ -8229,6 +8350,7 @@ function evaluateConvergence(pr, config) {
       isScopeCreep,
       isPingPongThread,
       replyCount,
+      humanReplyCount: humanReplies,
       summary: cls.summary,
       url: root?.url
     };
@@ -8294,8 +8416,9 @@ function evaluateConvergence(pr, config) {
     unresolvedNeedsTriage
   );
   const blockingClear = unresolvedBlocking.length === 0;
+  const triageBlocksGate = config.gate.fail_on_needs_triage && unresolvedNeedsTriage.length > 0;
   const breakerBlocksGate = config.circuit_breaker.enabled && config.gate.fail_on_circuit_breaker && circuitBreaker.tripped;
-  const gatePassed = completeness.complete && blockingClear && !breakerBlocksGate;
+  const gatePassed = completeness.complete && blockingClear && !triageBlocksGate && !breakerBlocksGate;
   const roundLabel = currentRound === 0 ? "Waiting for initial review" : `Round ${currentRound}/${config.max_rounds}`;
   let gateTitle;
   let gateSummary;
@@ -8320,6 +8443,9 @@ function evaluateConvergence(pr, config) {
     }
     gateTitle = notes.length > 0 ? `0 blocking left (${notes.join(", ")}) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}`;
     gateSummary = unresolvedNeedsTriage.length > 0 ? `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.` : "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging.";
+  } else if (triageBlocksGate && blockingClear && !breakerBlocksGate) {
+    gateTitle = `${unresolvedNeedsTriage.length} thread(s) awaiting confirmation \xB7 ${roundLabel}`;
+    gateSummary = `Confirm the remaining ${unresolvedNeedsTriage.length} unlabeled thread(s) with \`/blocking\` or \`/non-blocking\` (\`fail_on_needs_triage\` is enabled).`;
   } else if (breakerBlocksGate && blockingClear) {
     gateTitle = `Circuit breaker tripped \xB7 Sync needed (${roundLabel})`;
     gateSummary = "Sync alignment is required to clear the circuit breaker (`fail_on_circuit_breaker` is enabled).";
@@ -8583,6 +8709,7 @@ function generateAuditReport(repository, prs, config) {
   const postRoundOneCandidates = [];
   let totalThreads = 0;
   let totalPostRoundOne = 0;
+  let totalScopeCreep = 0;
   let totalNonBlocking = 0;
   let totalPingPongThreads = 0;
   let totalAiBotThreads = 0;
@@ -8593,11 +8720,12 @@ function generateAuditReport(repository, prs, config) {
       (t) => t.originRound > config.lock_contract_round
     );
     const postRoundOneCount = postRoundOneThreads.length;
+    const scopeCreepCount = state.scopeCreepThreads.length;
     const nonBlockingCount = state.classifiedThreads.filter(
       (t) => t.severity === "non_blocking"
     ).length;
     const pingPongCount = state.classifiedThreads.filter(
-      (t) => t.replyCount >= config.max_thread_replies
+      (t) => t.severity !== "non_blocking" && !t.isDeferred && t.humanReplyCount >= config.max_thread_replies
     ).length;
     const aiBotCount = state.classifiedThreads.filter((t) => t.isBotOrigin).length;
     for (const t of postRoundOneThreads) {
@@ -8612,6 +8740,7 @@ function generateAuditReport(repository, prs, config) {
     }
     totalThreads += state.classifiedThreads.length;
     totalPostRoundOne += postRoundOneCount;
+    totalScopeCreep += scopeCreepCount;
     totalNonBlocking += nonBlockingCount;
     totalPingPongThreads += pingPongCount;
     totalAiBotThreads += aiBotCount;
@@ -8626,7 +8755,7 @@ function generateAuditReport(repository, prs, config) {
       totalThreads: state.classifiedThreads.length,
       totalComments,
       postRoundOneThreads: postRoundOneCount,
-      scopeCreepThreads: postRoundOneCount,
+      scopeCreepThreads: scopeCreepCount,
       nonBlockingThreads: nonBlockingCount,
       pingPongThreads: pingPongCount,
       aiBotThreads: aiBotCount
@@ -8650,6 +8779,7 @@ function generateAuditReport(repository, prs, config) {
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     prsAnalyzed: summaries.length,
     maxRoundsThreshold: config.max_rounds,
+    maxThreadRepliesThreshold: config.max_thread_replies,
     averageRounds: avgRounds,
     medianRounds: percentile(roundsList, 50),
     p90Rounds: percentile(roundsList, 90),
@@ -8659,7 +8789,7 @@ function generateAuditReport(repository, prs, config) {
     averageDaysOpen: avgDays,
     totalThreads,
     postRoundOnePct,
-    scopeCreepPct: postRoundOnePct,
+    scopeCreepPct: pct(totalScopeCreep, totalThreads),
     nonBlockingPct: pct(totalNonBlocking, totalThreads),
     pingPongThreadPct: pct(totalPingPongThreads, totalThreads),
     aiBotThreadPct: pct(totalAiBotThreads, totalThreads),
@@ -8683,6 +8813,7 @@ function renderAuditTerminal(report, useColor = true) {
     reset: "\x1B[0m"
   } : { bold: "", dim: "", red: "", green: "", yellow: "", cyan: "", reset: "" };
   const healthColor = report.pingPongRatePct >= 25 ? c.red : report.pingPongRatePct >= 10 ? c.yellow : c.green;
+  const replyLabel = `${report.maxThreadRepliesThreshold}+ reply threads`.padEnd(20);
   const lines = [
     "",
     `${c.bold}pr-truce audit${c.reset}  ${c.dim}${report.repository} \xB7 ${report.prsAnalyzed} PRs \xB7 threshold >${report.maxRoundsThreshold} rounds${c.reset}`,
@@ -8696,7 +8827,7 @@ function renderAuditTerminal(report, useColor = true) {
     `${c.bold}Root-Cause Breakdown${c.reset}`,
     `  Opened after Round 1  ${c.yellow}${bar(report.postRoundOnePct)}${c.reset}  ${report.postRoundOnePct.toFixed(1).padStart(5)}%`,
     `  Non-blocking / nits   ${c.cyan}${bar(report.nonBlockingPct)}${c.reset}  ${report.nonBlockingPct.toFixed(1).padStart(5)}%`,
-    `  4+ reply threads      ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
+    `  ${replyLabel}  ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
     `  AI bot threads        ${c.dim}${bar(report.aiBotThreadPct)}${c.reset}  ${report.aiBotThreadPct.toFixed(1).padStart(5)}%`,
     ""
   ];
@@ -8734,7 +8865,7 @@ function renderAuditMarkdown(report) {
     `| Average time open | **${report.averageDaysOpen} days** |`,
     `| Opened after Round 1 | **${report.postRoundOnePct}%** |`,
     `| Non-blocking / nit threads | **${report.nonBlockingPct}%** |`,
-    `| 4+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
+    `| ${report.maxThreadRepliesThreshold}+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
     `| AI bot review threads | **${report.aiBotThreadPct}%** |`,
     ""
   ];
@@ -8811,7 +8942,7 @@ function renderAuditSvg(report, options = {}) {
   const breakdownRows = [
     { label: "Opened after Round 1", pct: report.postRoundOnePct, color: palette.amber },
     { label: "Non-blocking / nits", pct: report.nonBlockingPct, color: palette.barPrimary },
-    { label: "4+ reply threads", pct: report.pingPongThreadPct, color: palette.red },
+    { label: `${report.maxThreadRepliesThreshold}+ reply threads`, pct: report.pingPongThreadPct, color: palette.red },
     { label: "AI bot threads", pct: report.aiBotThreadPct, color: palette.barMuted }
   ];
   const barMaxWidth = 430;
@@ -8966,7 +9097,7 @@ function distillRulesFromPrs(repository, prs, options = {}) {
       if (!includeBots && (root.authorIsBot || root.authorLogin.toLowerCase().endsWith("[bot]"))) {
         continue;
       }
-      if (trustedAuthorsOnly && root.authorAssociation && !TRUSTED_ASSOCIATIONS.has(root.authorAssociation.toUpperCase())) {
+      if (trustedAuthorsOnly && (!root.authorAssociation || !TRUSTED_ASSOCIATIONS.has(root.authorAssociation.toUpperCase()))) {
         continue;
       }
       commentsScanned += 1;
@@ -9117,7 +9248,7 @@ ${checksLine}
 
 concurrency:
   group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   truce:
@@ -9206,6 +9337,7 @@ circuit_breaker:
 gate:
   check_name: "PR Truce Gate"
   fail_on_circuit_breaker: false
+  fail_on_needs_triage: false
 
 dashboard:
   show_footer: true
@@ -9438,7 +9570,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
         headRefOid
         author { login }
         labels(first: 20) { nodes { name } }
-        commits(last: 50) {
+        commits(first: 50) {
           nodes {
             commit {
               oid
@@ -9584,6 +9716,7 @@ var GitHubClient = class {
   token;
   apiUrl;
   graphqlUrl;
+  timeoutMs;
   constructor(options = {}) {
     this.token = options.token;
     this.apiUrl = (options.apiUrl ?? process.env.GITHUB_API_URL ?? "https://api.github.com").replace(
@@ -9591,6 +9724,7 @@ var GitHubClient = class {
       ""
     );
     this.graphqlUrl = options.graphqlUrl ?? process.env.GITHUB_GRAPHQL_URL ?? `${this.apiUrl}/graphql`;
+    this.timeoutMs = options.timeoutMs ?? 15e3;
   }
   headers() {
     const h = {
@@ -9604,6 +9738,21 @@ var GitHubClient = class {
     }
     return h;
   }
+  async fetchViewerLogin() {
+    if (!this.token) return void 0;
+    try {
+      const res = await fetch(`${this.apiUrl}/user`, {
+        method: "GET",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(this.timeoutMs)
+      });
+      if (!res.ok) return void 0;
+      const json = await res.json();
+      return typeof json.login === "string" && json.login.trim().length > 0 ? json.login.trim() : void 0;
+    } catch {
+      return void 0;
+    }
+  }
   async graphql(query, variables) {
     if (!this.token) {
       throw new Error(
@@ -9613,7 +9762,8 @@ var GitHubClient = class {
     const res = await fetch(this.graphqlUrl, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify({ query, variables })
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(this.timeoutMs)
     });
     if (!res.ok) {
       const text = await res.text();
@@ -9632,7 +9782,8 @@ var GitHubClient = class {
     const res = await fetch(`${this.apiUrl}${path}`, {
       method,
       headers: this.headers(),
-      body: body !== void 0 ? JSON.stringify(body) : void 0
+      body: body !== void 0 ? JSON.stringify(body) : void 0,
+      signal: AbortSignal.timeout(this.timeoutMs)
     });
     if (!res.ok) {
       const text = await res.text();
@@ -9647,7 +9798,8 @@ var GitHubClient = class {
     const query = ref ? `?ref=${encodeURIComponent(ref)}` : "";
     const res = await fetch(`${this.apiUrl}/repos/${owner}/${repo}/contents/${encodedPath}${query}`, {
       method: "GET",
-      headers: this.headers()
+      headers: this.headers(),
+      signal: AbortSignal.timeout(this.timeoutMs)
     });
     if (res.status === 404) return null;
     if (!res.ok) {
@@ -9868,6 +10020,7 @@ var GitHubClient = class {
           id: String(c.id),
           authorLogin: c.user?.login ?? "ghost",
           authorIsBot: c.user?.type === "Bot",
+          authorAssociation: typeof c.author_association === "string" ? c.author_association : void 0,
           body: c.body ?? "",
           createdAt: c.created_at,
           url: c.html_url,
@@ -9909,19 +10062,33 @@ var GitHubClient = class {
     return snapshots;
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
-  async upsertStickyDashboard(owner, repo, prNumber, body, marker) {
+  async upsertStickyDashboard(owner, repo, prNumber, body, marker, options = {}) {
     const MAX_COMMENT_PAGES = 15;
+    const actorLower = options.actorLogin?.toLowerCase();
     for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
       const comments = await this.rest(
         "GET",
         `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`
       );
-      const existing = comments.find((c) => c.body?.includes(marker));
-      if (existing) {
-        await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
-          body
-        });
-        return { id: existing.id, updated: true };
+      const candidates = comments.filter((c) => {
+        if (!c.body?.includes(marker)) return false;
+        if (!c.user) return true;
+        if (c.user.type === "Bot") return true;
+        return Boolean(actorLower && c.user.login?.toLowerCase() === actorLower);
+      });
+      for (const existing of candidates) {
+        try {
+          await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
+            body
+          });
+          return { id: existing.id, updated: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes("(403)") || msg.toLowerCase().includes("resource not accessible")) {
+            continue;
+          }
+          throw err;
+        }
       }
       if (comments.length < 100) {
         break;
@@ -9942,8 +10109,8 @@ var GitHubClient = class {
       `Deferred from [${owner}/${repo}#${prNumber}](${prUrl}) by @${requestedBy} via \`/defer\`.`,
       "",
       `- **File:** \`${loc}\``,
-      root?.url ? `- **Original thread:** [View review comment](${root.url})` : "",
-      root ? `- **Raised by:** @${root.authorLogin}` : "",
+      root?.url ? `- **Original thread:** [View review comment](${root.url})` : null,
+      root ? `- **Raised by:** @${root.authorLogin}` : null,
       "",
       "### Original Review Comment",
       "",
@@ -9951,7 +10118,8 @@ var GitHubClient = class {
       "",
       "---",
       "_Created automatically by **PR Truce** to keep PR reviews converging._"
-    ].filter((l) => l !== "");
+    ];
+    const bodyText = bodyLines.filter((l) => l !== null).join("\n");
     for (const label of labels) {
       await this.ensureLabel(owner, repo, label, "0e8a16", "Deferred follow-up from PR Truce").catch(
         () => void 0
@@ -9962,7 +10130,7 @@ var GitHubClient = class {
       `/repos/${owner}/${repo}/issues`,
       {
         title,
-        body: bodyLines.join("\n"),
+        body: bodyText,
         labels
       }
     );
@@ -10081,6 +10249,7 @@ function buildDemoPullRequests() {
             id: "cm1",
             authorLogin: "jordan",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "issue (blocking): Add a max retry cap and timeout to avoid an infinite retry loop when downstream returns 503.",
             createdAt: "2026-11-18T11:00:00Z",
             url: `https://github.com/${base}/pull/412#discussion_r1`,
@@ -10105,6 +10274,7 @@ function buildDemoPullRequests() {
             id: "cm3",
             authorLogin: "jordan",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "blocking: Guard against null or empty payload before parsing JSON, otherwise we throw an unhandled 500 error.",
             createdAt: "2026-11-18T11:00:00Z",
             url: `https://github.com/${base}/pull/412#discussion_r2`,
@@ -10150,6 +10320,7 @@ function buildDemoPullRequests() {
             id: "cm8",
             authorLogin: "jordan",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "suggestion (non-blocking): While we're in this file, maybe extract the signature verifier into a separate helper class?",
             createdAt: "2026-11-19T14:03:00Z",
             url: `https://github.com/${base}/pull/412#discussion_r3`,
@@ -10231,6 +10402,7 @@ function buildDemoPullRequests() {
             id: "c409-1",
             authorLogin: "jordan",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "issue: Batch the SQL query outside the loop to eliminate the N+1 query and add pagination limits.",
             createdAt: "2026-11-10T15:00:00Z",
             url: `https://github.com/${base}/pull/409#discussion_r1`,
@@ -10248,6 +10420,7 @@ function buildDemoPullRequests() {
             id: "c409-2",
             authorLogin: "jordan",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "blocking: Missing unit test covering the empty invoice edge case.",
             createdAt: "2026-11-11T14:00:00Z",
             url: `https://github.com/${base}/pull/409#discussion_r2`,
@@ -10265,6 +10438,7 @@ function buildDemoPullRequests() {
             id: "c409-3",
             authorLogin: "jordan",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "nit: Replace console.log with the structured logger.",
             createdAt: "2026-11-13T10:00:00Z",
             url: `https://github.com/${base}/pull/409#discussion_r3`,
@@ -10308,6 +10482,7 @@ function buildDemoPullRequests() {
             id: "c405-1",
             authorLogin: "maya",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "security: Handle null tenantId explicitly and return 403 instead of throwing an unhandled error.",
             createdAt: "2026-11-05T11:00:00Z",
             url: `https://github.com/${base}/pull/405#discussion_r1`,
@@ -10325,6 +10500,7 @@ function buildDemoPullRequests() {
             id: "c405-2",
             authorLogin: "maya",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "issue: Please add a regression unit test for unauthorized cross-tenant refund attempts.",
             createdAt: "2026-11-05T11:01:00Z",
             url: `https://github.com/${base}/pull/405#discussion_r2`,
@@ -10381,6 +10557,7 @@ function buildDemoPullRequests() {
             id: "c401-1",
             authorLogin: "alex",
             authorIsBot: false,
+            authorAssociation: "MEMBER",
             body: "nit: Remember to guard empty connection strings and log with structured logger instead of console.log.",
             createdAt: "2026-11-01T13:30:00Z",
             url: `https://github.com/${base}/pull/401#discussion_r1`,
@@ -10465,6 +10642,19 @@ function resolveToken() {
   }
   return void 0;
 }
+var BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
+  "force",
+  "no-color",
+  "include-bots",
+  "include-external",
+  "defer",
+  "help"
+]);
+function parsePositiveInt(raw, fallback) {
+  if (typeof raw !== "string") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
 function parseArgs(argv) {
   const args = argv.slice(2);
   const command = args[0] ?? "help";
@@ -10479,7 +10669,7 @@ function parseArgs(argv) {
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
-        if (next && !next.startsWith("--")) {
+        if (!BOOLEAN_FLAGS.has(key) && next && !next.startsWith("--")) {
           flags[key] = next;
           i += 1;
         } else {
@@ -10505,9 +10695,9 @@ function parseRepoSlug(slug) {
 }
 async function runAudit(target, flags) {
   const { owner, repo } = parseRepoSlug(target);
-  const limit = Number.parseInt(String(flags.limit ?? "30"), 10) || 30;
+  const limit = parsePositiveInt(flags.limit, 30);
   const maxRoundsFlag = flags["max-rounds"];
-  const explicitMaxRounds = typeof maxRoundsFlag === "string" ? Number.parseInt(maxRoundsFlag, 10) : void 0;
+  const explicitMaxRounds = typeof maxRoundsFlag === "string" ? parsePositiveInt(maxRoundsFlag, 0) : void 0;
   const format = String(flags.format ?? "terminal").toLowerCase();
   const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
@@ -10557,8 +10747,8 @@ function parseDistillTarget(raw) {
 }
 async function runDistill(target, flags) {
   const { owner, repo } = parseRepoSlug(target);
-  const limit = Number.parseInt(String(flags.limit ?? "50"), 10) || 50;
-  const minOccurrences = Number.parseInt(String(flags["min-occurrences"] ?? "2"), 10) || 2;
+  const limit = parsePositiveInt(flags.limit, 50);
+  const minOccurrences = parsePositiveInt(flags["min-occurrences"], 2);
   const includeBots = flags["include-bots"] === true;
   const trustedAuthorsOnly = flags["include-external"] !== true;
   const distillTarget = parseDistillTarget(flags.target);
@@ -10583,7 +10773,7 @@ async function runDistill(target, flags) {
 }
 function runInit(flags) {
   const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
-  const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
+  const maxRounds = parsePositiveInt(flags["max-rounds"], 3);
   const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.2.0";
   const mode = String(flags.mode ?? "summary").toLowerCase() === "gate" ? "gate" : "summary";
   const enableDefer = flags.defer === true;
@@ -10686,7 +10876,14 @@ async function main() {
       process.exitCode = 1;
   }
 }
-main().catch((err) => {
-  console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-  process.exitCode = 1;
-});
+var isDirectExecution = typeof process.argv[1] === "string" && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (isDirectExecution) {
+  main().catch((err) => {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  });
+}
+export {
+  parseArgs,
+  parsePositiveInt
+};

@@ -683,4 +683,171 @@ describe("runAction modes and reliable /defer", () => {
     expect(callOrder[1]).toBe("sticky-comment");
     expect(readFileSync(outputPath, "utf8")).toContain("gate-passed=true");
   });
+
+  it("recognizes PAT defer receipts, skips closed/merged PRs, protects sticky dashboard from 403 marker hijacks, and preserves issue blank lines", async () => {
+    // 1. PAT /defer creates issue and recognizes non-bot PAT receipt on subsequent run
+    setupActionEnv("pull_request_review_comment", {
+      action: "created",
+      pull_request: { number: 12 },
+      comment: {
+        id: 102,
+        body: "/defer",
+        author_association: "MEMBER",
+        user: { login: "bob", type: "User" },
+      },
+      repository: { full_name: "acme/demo" },
+    });
+
+    let patRunCount = 0;
+    let issuesCreated = 0;
+    let createdIssueBody = "";
+    let stickyResultBody = "";
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+
+      if (url.endsWith("/user")) {
+        return jsonResponse({ login: "carol-pat" });
+      }
+      if (url.endsWith("/graphql")) {
+        if (String(body.query).includes("resolveReviewThread")) {
+          return jsonResponse({ data: { resolveReviewThread: { thread: { id: "PRRT_12", isResolved: true } } } });
+        }
+        patRunCount += 1;
+        const comments =
+          patRunCount === 1
+            ? [
+                { id: 101, login: "bob", body: "blocking: add metrics" },
+                { id: 102, login: "bob", body: "/defer" },
+              ]
+            : [
+                { id: 101, login: "bob", body: "blocking: add metrics" },
+                { id: 102, login: "bob", body: "/defer" },
+                {
+                  id: 103,
+                  login: "carol-pat",
+                  isBot: false,
+                  body: `${formatDeferReceiptMarker(95, "https://github.com/acme/demo/issues/95")}\nDeferred`,
+                },
+              ];
+        return jsonResponse(makePrGraphQl(comments));
+      }
+      if (method === "POST" && url.endsWith("/issues")) {
+        issuesCreated += 1;
+        createdIssueBody = String(body.body);
+        return jsonResponse({ number: 95, html_url: "https://github.com/acme/demo/issues/95" });
+      }
+      if (method === "POST" && url.includes("/replies")) {
+        return jsonResponse({ id: 901 });
+      }
+      if (method === "GET" && url.includes("/issues/12/comments")) {
+        // First comment is a human comment hijacking the marker; second is the real bot sticky comment
+        return jsonResponse([
+          { id: 10, body: "<!-- pr-truce:dashboard --> quoted by user", user: { login: "mallory", type: "User" } },
+          { id: 20, body: "<!-- pr-truce:dashboard --> old", user: { login: "github-actions[bot]", type: "Bot" } },
+        ]);
+      }
+      if (method === "PATCH" && url.endsWith("/issues/comments/20")) {
+        stickyResultBody = String(body.body);
+        return jsonResponse({ id: 20 });
+      }
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    await runAction();
+    expect(issuesCreated).toBe(1);
+    expect(createdIssueBody).toContain("\n\n### Original Review Comment\n\n");
+    expect(stickyResultBody).toContain("Deferred to follow-up issues (1)");
+
+    // Second run with PAT receipt already present -> 0 new issues
+    await runAction();
+    expect(issuesCreated).toBe(1);
+
+    // 2. Merged PR exits early with zero writes
+    setupActionEnv("issue_comment", {
+      action: "created",
+      issue: { number: 12, pull_request: {} },
+      comment: { id: 500, body: "/truce", user: { login: "alice", type: "User" } },
+      repository: { full_name: "acme/demo" },
+    });
+
+    const writeCalls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/graphql")) {
+        const merged = makePrGraphQl([{ id: 101, login: "bob", body: "blocking: fix" }]);
+        merged.data.repository.pullRequest.state = "MERGED";
+        return jsonResponse(merged);
+      }
+      if (method !== "GET") writeCalls.push(`${method} ${url}`);
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    await runAction();
+    expect(writeCalls).toHaveLength(0);
+  });
+
+  it("maps authorAssociation in REST audit fallback and updates existing check runs in-place", async () => {
+    const restMethods: Array<{ method: string; url: string }> = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      restMethods.push({ method, url });
+
+      if (method === "GET" && url.includes("/pulls?state=all")) {
+        return jsonResponse([
+          {
+            number: 7,
+            title: "fix: rest",
+            html_url: "https://github.com/acme/demo/pull/7",
+            state: "closed",
+            draft: false,
+            created_at: "2026-11-20T09:00:00Z",
+            closed_at: "2026-11-20T10:00:00Z",
+            merged_at: "2026-11-20T10:00:00Z",
+            head: { sha: "sha7" },
+            user: { login: "alice" },
+            labels: [],
+            requested_reviewers: [],
+          },
+        ]);
+      }
+      if (method === "GET" && url.includes("/pulls/7/commits")) return jsonResponse([]);
+      if (method === "GET" && url.includes("/pulls/7/reviews")) return jsonResponse([]);
+      if (method === "GET" && url.includes("/pulls/7/comments")) {
+        return jsonResponse([
+          {
+            id: 50,
+            path: "src/a.ts",
+            line: 5,
+            user: { login: "bob", type: "User" },
+            author_association: "MEMBER",
+            body: "Add unit tests",
+            created_at: "2026-11-20T09:30:00Z",
+            html_url: "https://github.com/acme/demo/pull/7#discussion_r50",
+          },
+        ]);
+      }
+      if (method === "GET" && url.includes("/check-runs")) {
+        return jsonResponse({ check_runs: [{ id: 321, name: "PR Truce Gate" }] });
+      }
+      return jsonResponse({ id: 321 });
+    }) as typeof fetch;
+
+    const anonClient = new GitHubClient();
+    const prs = await anonClient.fetchRecentPullRequests("acme", "demo", 5);
+    expect(prs[0]?.threads[0]?.comments[0]?.authorAssociation).toBe("MEMBER");
+
+    const authedClient = new GitHubClient({ token: "tok" });
+    await authedClient.upsertCheckRun("acme", "demo", "sha7", {
+      passed: true,
+      checkName: "PR Truce Gate",
+      title: "Ready",
+      summary: "All clear",
+    });
+    expect(restMethods.some((c) => c.method === "PATCH" && c.url.endsWith("/check-runs/321"))).toBe(true);
+  });
 });

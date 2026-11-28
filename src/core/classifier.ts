@@ -30,7 +30,33 @@ export function formatDeferReceiptMarker(issueNumber: number, issueUrl: string):
   return `<!-- pr-truce:deferred issue=#${issueNumber} url=${issueUrl} -->`;
 }
 
-export function findDeferReceipt(comments: ThreadComment[]): {
+export function stripQuotedAndFenced(body: string): string {
+  return body
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/~~~[\s\S]*?~~~/g, "")
+    .replace(/^[ \t]*>.*$/gm, "");
+}
+
+export function isTrustedReceiptAuthor(
+  comment: ThreadComment,
+  config?: TruceConfig,
+  trustedActorLogin?: string,
+): boolean {
+  if (
+    trustedActorLogin &&
+    comment.authorLogin.toLowerCase() === trustedActorLogin.toLowerCase()
+  ) {
+    return true;
+  }
+  const isBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
+  if (!isBot) return false;
+  return config ? !isKnownBot(comment.authorLogin, comment.authorIsBot, config) : true;
+}
+
+export function findDeferReceipt(
+  comments: ThreadComment[],
+  options: { config?: TruceConfig; trustedActorLogin?: string } = {},
+): {
   issueNumber: number;
   issueUrl: string;
   commentIndex: number;
@@ -38,7 +64,9 @@ export function findDeferReceipt(comments: ThreadComment[]): {
   let latest: { issueNumber: number; issueUrl: string; commentIndex: number } | null = null;
   for (let i = 0; i < comments.length; i += 1) {
     const comment = comments[i];
-    if (!comment || !isBotAccount(comment.authorLogin, comment.authorIsBot)) continue;
+    if (!comment || !isTrustedReceiptAuthor(comment, options.config, options.trustedActorLogin)) {
+      continue;
+    }
     const body = comment.body ?? "";
     DEFER_RECEIPT_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -158,8 +186,11 @@ const CONVENTIONAL_RE =
 const BRACKET_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?\[([^\]]{2,30})\]\s*[:\-—–]?\s*(.+)/;
 
 // Common AI reviewer badges (CodeRabbit, Cursor Bugbot, Qodo, etc.)
+// Use alphanumeric boundaries rather than \b so Markdown underscores like _Potential issue_: match.
 const AI_CRITICAL_BADGE_RE =
-  /(?:potential issue|critical|security|vulnerability|bug|error|race condition|data loss|🔴|🚨)/i;
+  /(?:(?<![a-zA-Z0-9])(?:potential issue|critical|security|vulnerability|bug|error|race condition|data loss)(?![a-zA-Z0-9])|🔴|🚨)/i;
+const AI_EXPLICIT_NIT_BADGE_RE =
+  /^\s*[_*`>\s]*(?:🧹|🛠️|💡|📝|✨)?\s*(?:nitpick|nit|refactor suggestion|style suggestion|minor suggestion)(?![a-zA-Z0-9])/i;
 
 export function isKnownBot(login: string, _isBotFlag: boolean, config: TruceConfig): boolean {
   const norm = normalizeBotLogin(login);
@@ -204,34 +235,55 @@ export interface ThreadDeferInspection {
   };
 }
 
-/**
- * Inspects a thread's full chronological comment history to determine whether there is
- * an unprocessed `/defer` request or a duplicate `/defer` on an already-deferred thread.
- * Prevents race-condition drops (cancel-in-progress) and avoids re-spamming error replies.
- */
-export function inspectThreadDeferState(
+interface ThreadCommandState {
+  override: Severity | null;
+  isDeferred: boolean;
+  deferredIssueNumber?: number;
+  deferredIssueUrl?: string;
+  deferPending: boolean;
+  activeReceipt?: {
+    issueNumber: number;
+    issueUrl: string;
+    commentIndex: number;
+  };
+  pendingDefer: {
+    comment: ThreadComment;
+    customTitle?: string;
+  } | null;
+}
+
+function reduceThreadCommands(
   thread: ReviewThread,
-  prAuthor: string,
   config: TruceConfig,
-): ThreadDeferInspection {
+  options: { prAuthor?: string; trustedActorLogin?: string } = {},
+): ThreadCommandState {
   const root = thread.comments[0];
-  if (!root || thread.isResolved) {
-    return { kind: "none" };
+  if (!root) {
+    return {
+      override: null,
+      isDeferred: false,
+      deferPending: false,
+      pendingDefer: null,
+    };
   }
 
   const threadAuthorIsBot =
     isBotAccount(root.authorLogin, root.authorIsBot) ||
     isKnownBot(root.authorLogin, root.authorIsBot, config);
 
+  let override: Severity | null = null;
+  let isDeferred = false;
+  let deferredIssueNumber: number | undefined;
+  let deferredIssueUrl: string | undefined;
+  let deferPending = false;
   let activeReceipt: { issueNumber: number; issueUrl: string; commentIndex: number } | undefined;
   let pendingDefer: { comment: ThreadComment; customTitle?: string } | null = null;
 
   for (let i = 0; i < thread.comments.length; i += 1) {
     const comment = thread.comments[i]!;
     const body = comment.body ?? "";
-    const commentIsBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
 
-    if (commentIsBot) {
+    if (isTrustedReceiptAuthor(comment, config, options.trustedActorLogin)) {
       DEFER_RECEIPT_RE.lastIndex = 0;
       let receiptMatch: RegExpExecArray | null = null;
       let current: RegExpExecArray | null;
@@ -243,172 +295,144 @@ export function inspectThreadDeferState(
         const issueUrl = receiptMatch[2] ?? "";
         if (Number.isFinite(issueNumber) && issueUrl.length > 0) {
           activeReceipt = { issueNumber, issueUrl, commentIndex: i };
+          isDeferred = true;
+          override = "non_blocking";
+          deferredIssueNumber = issueNumber;
+          deferredIssueUrl = issueUrl;
           pendingDefer = null;
+          deferPending = false;
           continue;
         }
       }
 
       if (body.includes(DEFER_ERROR_MARKER)) {
         pendingDefer = null;
+        if (body.includes("Could not defer this thread:")) {
+          deferPending = false;
+        }
+        continue;
       }
-      continue;
+
+      if (isBotAccount(comment.authorLogin, comment.authorIsBot)) {
+        continue;
+      }
     }
 
     if (body.includes(DEFER_ERROR_MARKER) || body.includes(DASHBOARD_COMMENT_MARKER)) {
       continue;
     }
 
-    const deferMatch = body.match(SLASH_DEFER_RE);
+    const commandText = stripQuotedAndFenced(body);
+    const deferMatch = commandText.match(SLASH_DEFER_RE);
     if (deferMatch) {
       pendingDefer = {
         comment,
         customTitle: deferMatch[1]?.trim() || undefined,
       };
+      if (!isDeferred) {
+        deferPending = options.prAuthor
+          ? isAuthorizedToDefer({
+              requester: comment.authorLogin,
+              prAuthor: options.prAuthor,
+              threadAuthor: root.authorLogin,
+              threadAuthorIsBot,
+              authorAssociation: comment.authorAssociation,
+              allowedAuthors: config.defer.allowed_authors,
+            }).allowed
+          : true;
+      }
       continue;
     }
 
     if (
-      SLASH_NON_BLOCKING_RE.test(body) &&
+      SLASH_NON_BLOCKING_RE.test(commandText) &&
       isAuthorizedForSeverityOverride({
         command: "non_blocking",
         requester: comment.authorLogin,
-        prAuthor,
+        prAuthor: options.prAuthor,
         threadAuthor: root.authorLogin,
         threadAuthorIsBot,
         authorAssociation: comment.authorAssociation,
       })
     ) {
+      override = "non_blocking";
+      isDeferred = false;
+      deferredIssueNumber = undefined;
+      deferredIssueUrl = undefined;
       activeReceipt = undefined;
       pendingDefer = null;
+      deferPending = false;
     } else if (
-      SLASH_BLOCKING_RE.test(body) &&
+      SLASH_BLOCKING_RE.test(commandText) &&
       isAuthorizedForSeverityOverride({
         command: "blocking",
         requester: comment.authorLogin,
-        prAuthor,
+        prAuthor: options.prAuthor,
         threadAuthor: root.authorLogin,
         threadAuthorIsBot,
         authorAssociation: comment.authorAssociation,
       })
     ) {
+      override = "blocking";
+      isDeferred = false;
+      deferredIssueNumber = undefined;
+      deferredIssueUrl = undefined;
       activeReceipt = undefined;
       pendingDefer = null;
+      deferPending = false;
     }
   }
 
-  if (!pendingDefer) {
-    return { kind: "none", existingReceipt: activeReceipt };
+  return {
+    override,
+    isDeferred,
+    deferredIssueNumber,
+    deferredIssueUrl,
+    deferPending,
+    activeReceipt,
+    pendingDefer,
+  };
+}
+
+/**
+ * Inspects a thread's full chronological comment history to determine whether there is
+ * an unprocessed `/defer` request or a duplicate `/defer` on an already-deferred thread.
+ * Prevents race-condition drops and avoids re-spamming error replies.
+ */
+export function inspectThreadDeferState(
+  thread: ReviewThread,
+  prAuthor: string,
+  config: TruceConfig,
+  options: { trustedActorLogin?: string } = {},
+): ThreadDeferInspection {
+  const root = thread.comments[0];
+  if (!root || thread.isResolved) {
+    return { kind: "none" };
   }
 
-  if (activeReceipt) {
+  const state = reduceThreadCommands(thread, config, {
+    prAuthor,
+    trustedActorLogin: options.trustedActorLogin,
+  });
+
+  if (!state.pendingDefer) {
+    return { kind: "none", existingReceipt: state.activeReceipt };
+  }
+
+  if (state.activeReceipt) {
     return {
       kind: "already_deferred",
-      deferComment: pendingDefer.comment,
-      customTitle: pendingDefer.customTitle,
-      existingReceipt: activeReceipt,
+      deferComment: state.pendingDefer.comment,
+      customTitle: state.pendingDefer.customTitle,
+      existingReceipt: state.activeReceipt,
     };
   }
 
   return {
     kind: "create",
-    deferComment: pendingDefer.comment,
-    customTitle: pendingDefer.customTitle,
+    deferComment: state.pendingDefer.comment,
+    customTitle: state.pendingDefer.customTitle,
   };
-}
-
-function findLastSlashOverride(
-  comments: ThreadComment[],
-  ctx: {
-    prAuthor?: string;
-    threadAuthor: string;
-    threadAuthorIsBot: boolean;
-  },
-): {
-  override: Severity | null;
-  isDeferred: boolean;
-  deferredIssueNumber?: number;
-  deferredIssueUrl?: string;
-  deferPending: boolean;
-} {
-  let override: Severity | null = null;
-  let isDeferred = false;
-  let deferredIssueNumber: number | undefined;
-  let deferredIssueUrl: string | undefined;
-  let deferPending = false;
-
-  for (const comment of comments) {
-    const body = comment.body ?? "";
-    const commentIsBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
-
-    // Only trust verified defer receipt markers posted by a bot account
-    if (commentIsBot) {
-      DEFER_RECEIPT_RE.lastIndex = 0;
-      let receiptMatch: RegExpExecArray | null = null;
-      let current: RegExpExecArray | null;
-      while ((current = DEFER_RECEIPT_RE.exec(body)) !== null) {
-        receiptMatch = current;
-      }
-      if (receiptMatch) {
-        const issueNum = Number.parseInt(receiptMatch[1] ?? "", 10);
-        const issueUrl = receiptMatch[2] ?? "";
-        if (Number.isFinite(issueNum) && issueUrl.length > 0) {
-          isDeferred = true;
-          override = "non_blocking";
-          deferredIssueNumber = issueNum;
-          deferredIssueUrl = issueUrl;
-          deferPending = false;
-        }
-      }
-      continue;
-    }
-
-    // Ignore error/dashboard markers when scanning human slash commands
-    if (body.includes(DEFER_ERROR_MARKER) || body.includes(DASHBOARD_COMMENT_MARKER)) {
-      continue;
-    }
-
-    if (SLASH_DEFER_RE.test(body)) {
-      if (!isDeferred) {
-        deferPending = true;
-      }
-    } else if (SLASH_NON_BLOCKING_RE.test(body)) {
-      if (
-        isAuthorizedForSeverityOverride({
-          command: "non_blocking",
-          requester: comment.authorLogin,
-          prAuthor: ctx.prAuthor,
-          threadAuthor: ctx.threadAuthor,
-          threadAuthorIsBot: ctx.threadAuthorIsBot,
-          authorAssociation: comment.authorAssociation,
-        })
-      ) {
-        override = "non_blocking";
-        isDeferred = false;
-        deferredIssueNumber = undefined;
-        deferredIssueUrl = undefined;
-        deferPending = false;
-      }
-    } else if (SLASH_BLOCKING_RE.test(body)) {
-      if (
-        isAuthorizedForSeverityOverride({
-          command: "blocking",
-          requester: comment.authorLogin,
-          prAuthor: ctx.prAuthor,
-          threadAuthor: ctx.threadAuthor,
-          threadAuthorIsBot: ctx.threadAuthorIsBot,
-          authorAssociation: comment.authorAssociation,
-        })
-      ) {
-        override = "blocking";
-        isDeferred = false;
-        deferredIssueNumber = undefined;
-        deferredIssueUrl = undefined;
-        deferPending = false;
-      }
-    }
-  }
-
-  return { override, isDeferred, deferredIssueNumber, deferredIssueUrl, deferPending };
 }
 
 export function classifyThread(
@@ -416,6 +440,7 @@ export function classifyThread(
   originRound: number,
   config: TruceConfig,
   prAuthor?: string,
+  options: { trustedActorLogin?: string } = {},
 ): ClassificationResult {
   const root = thread.comments[0];
   if (!root) {
@@ -431,15 +456,13 @@ export function classifyThread(
   }
 
   const isBotOrigin = isKnownBot(root.authorLogin, root.authorIsBot, config);
-  const threadAuthorIsBot = isBotOrigin || isBotAccount(root.authorLogin, root.authorIsBot);
   const summary = extractSummary(root.body);
 
   // 1. Explicit slash command override or verified defer receipt takes highest precedence
   const { override, isDeferred, deferredIssueNumber, deferredIssueUrl, deferPending } =
-    findLastSlashOverride(thread.comments, {
+    reduceThreadCommands(thread, config, {
       prAuthor,
-      threadAuthor: root.authorLogin,
-      threadAuthorIsBot,
+      trustedActorLogin: options.trustedActorLogin,
     });
   if (override) {
     return {
@@ -532,11 +555,12 @@ export function classifyThread(
 
   // 3. AI Bot Policy handling (only for known AI reviewers; critical/explicit blocking never downgraded)
   if (isBotOrigin && config.ai_bot_policy.enabled) {
+    const looksExplicitNit = severity === "non_blocking" || AI_EXPLICIT_NIT_BADGE_RE.test(firstLine);
     const looksCritical = AI_CRITICAL_BADGE_RE.test(root.body);
 
     if (severity === "blocking") {
       // Preserve explicit blocking classification
-    } else if (looksCritical) {
+    } else if (!looksExplicitNit && looksCritical) {
       severity = "blocking";
       label = label ?? "ai-issue";
       reason = "AI reviewer flagged potential bug/security issue";

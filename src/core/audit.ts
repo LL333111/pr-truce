@@ -42,6 +42,7 @@ export function generateAuditReport(
 
   let totalThreads = 0;
   let totalPostRoundOne = 0;
+  let totalScopeCreep = 0;
   let totalNonBlocking = 0;
   let totalPingPongThreads = 0;
   let totalAiBotThreads = 0;
@@ -53,11 +54,15 @@ export function generateAuditReport(
       (t) => t.originRound > config.lock_contract_round,
     );
     const postRoundOneCount = postRoundOneThreads.length;
+    const scopeCreepCount = state.scopeCreepThreads.length;
     const nonBlockingCount = state.classifiedThreads.filter(
       (t) => t.severity === "non_blocking",
     ).length;
     const pingPongCount = state.classifiedThreads.filter(
-      (t) => t.replyCount >= config.max_thread_replies,
+      (t) =>
+        t.severity !== "non_blocking" &&
+        !t.isDeferred &&
+        t.humanReplyCount >= config.max_thread_replies,
     ).length;
     const aiBotCount = state.classifiedThreads.filter((t) => t.isBotOrigin).length;
 
@@ -74,6 +79,7 @@ export function generateAuditReport(
 
     totalThreads += state.classifiedThreads.length;
     totalPostRoundOne += postRoundOneCount;
+    totalScopeCreep += scopeCreepCount;
     totalNonBlocking += nonBlockingCount;
     totalPingPongThreads += pingPongCount;
     totalAiBotThreads += aiBotCount;
@@ -89,7 +95,7 @@ export function generateAuditReport(
       totalThreads: state.classifiedThreads.length,
       totalComments,
       postRoundOneThreads: postRoundOneCount,
-      scopeCreepThreads: postRoundOneCount,
+      scopeCreepThreads: scopeCreepCount,
       nonBlockingThreads: nonBlockingCount,
       pingPongThreads: pingPongCount,
       aiBotThreads: aiBotCount,
@@ -130,6 +136,7 @@ export function generateAuditReport(
     generatedAt: new Date().toISOString(),
     prsAnalyzed: summaries.length,
     maxRoundsThreshold: config.max_rounds,
+    maxThreadRepliesThreshold: config.max_thread_replies,
     averageRounds: avgRounds,
     medianRounds: percentile(roundsList, 50),
     p90Rounds: percentile(roundsList, 90),
@@ -139,7 +146,7 @@ export function generateAuditReport(
     averageDaysOpen: avgDays,
     totalThreads,
     postRoundOnePct,
-    scopeCreepPct: postRoundOnePct,
+    scopeCreepPct: pct(totalScopeCreep, totalThreads),
     nonBlockingPct: pct(totalNonBlocking, totalThreads),
     pingPongThreadPct: pct(totalPingPongThreads, totalThreads),
     aiBotThreadPct: pct(totalAiBotThreads, totalThreads),
@@ -174,6 +181,7 @@ export function renderAuditTerminal(report: AuditReport, useColor = true): strin
         ? c.yellow
         : c.green;
 
+  const replyLabel = `${report.maxThreadRepliesThreshold}+ reply threads`.padEnd(20);
   const lines: string[] = [
     "",
     `${c.bold}pr-truce audit${c.reset}  ${c.dim}${report.repository} · ${report.prsAnalyzed} PRs · threshold >${report.maxRoundsThreshold} rounds${c.reset}`,
@@ -187,7 +195,7 @@ export function renderAuditTerminal(report: AuditReport, useColor = true): strin
     `${c.bold}Root-Cause Breakdown${c.reset}`,
     `  Opened after Round 1  ${c.yellow}${bar(report.postRoundOnePct)}${c.reset}  ${report.postRoundOnePct.toFixed(1).padStart(5)}%`,
     `  Non-blocking / nits   ${c.cyan}${bar(report.nonBlockingPct)}${c.reset}  ${report.nonBlockingPct.toFixed(1).padStart(5)}%`,
-    `  4+ reply threads      ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
+    `  ${replyLabel}  ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
     `  AI bot threads        ${c.dim}${bar(report.aiBotThreadPct)}${c.reset}  ${report.aiBotThreadPct.toFixed(1).padStart(5)}%`,
     "",
   ];
@@ -232,7 +240,7 @@ export function renderAuditMarkdown(report: AuditReport): string {
     `| Average time open | **${report.averageDaysOpen} days** |`,
     `| Opened after Round 1 | **${report.postRoundOnePct}%** |`,
     `| Non-blocking / nit threads | **${report.nonBlockingPct}%** |`,
-    `| 4+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
+    `| ${report.maxThreadRepliesThreshold}+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
     `| AI bot review threads | **${report.aiBotThreadPct}%** |`,
     "",
   ];
@@ -349,7 +357,7 @@ export function renderAuditSvg(report: AuditReport, options: AuditSvgOptions = {
   const breakdownRows = [
     { label: "Opened after Round 1", pct: report.postRoundOnePct, color: palette.amber },
     { label: "Non-blocking / nits", pct: report.nonBlockingPct, color: palette.barPrimary },
-    { label: "4+ reply threads", pct: report.pingPongThreadPct, color: palette.red },
+    { label: `${report.maxThreadRepliesThreshold}+ reply threads`, pct: report.pingPongThreadPct, color: palette.red },
     { label: "AI bot threads", pct: report.aiBotThreadPct, color: palette.barMuted },
   ];
 

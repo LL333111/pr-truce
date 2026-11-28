@@ -12,7 +12,7 @@
 
 之前我们有一个 PR 膨胀到了 18 轮、34 个 commit、70 个文件、65 条评论，最后不得不直接关闭重来。复盘下来，那次评审本身并不是吹毛求疵——队友做的都是认真的 `[P1]` 技术复测——真正导致停不下来的是：**缺少第 1 轮范围锁、缺少 `/defer` 快速拆出 follow-up 的出口、以及缺少在第 3 轮就叫停拆分或同步对齐的熔断机制**，每次新加改动都会触发新一轮深度复测。如果再叠加 `nit` 阻断合入和 AI Review 每次 push 反复加评，PR 很容易陷入死循环。
 
-`pr-truce` 不靠口头约定，而是用跑在 GitHub Actions 里的轻量状态机约束收敛：只卡阻断项的门禁、第 1 轮验收清单锁、一句 `/defer` 转 Issue、以及 3 轮熔断器。
+`pr-truce` 不靠口头约定，而是用跑在 GitHub Actions 里的轻量状态机约束收敛：首屏 **Must fix** 必改清单、未标注评论 **Needs confirmation** 分诊、一句 `/defer` 转 Issue、AI Bot 降噪封顶，以及可选的 3 轮熔断器。
 
 ## 快速开始
 
@@ -36,7 +36,7 @@ Summary
   Avg PR lifetime   : 1.4 days   (168 review threads)
 
 Root-Cause Breakdown
-  Round 2+ new threads  █████████░░░░░░░░░░░   44.0%
+  Opened after Round 1  █████████░░░░░░░░░░░   44.0%
   Non-blocking / nits   ███░░░░░░░░░░░░░░░░░   14.9%
   4+ reply threads      █░░░░░░░░░░░░░░░░░░░    3.0%
   AI bot threads        ░░░░░░░░░░░░░░░░░░░░    0.0%
@@ -89,7 +89,7 @@ permissions:
 
 concurrency:
   group: pr-truce-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   truce:
@@ -150,7 +150,7 @@ npx pr-truce distill owner/repo --target cursor-rules --out .cursor/rules/pr-tru
 
 - **如果你已经在用 Graphite、Reviewable 或 Gerrit**，大概率不需要 `pr-truce`；它面向希望留在原生 GitHub PR 流程、不想接入第三方 SaaS 的团队。
 - **对比 GitHub 原生保护规则**：GitHub 的 *Require conversation resolution* 无法区分拼写 nit 和逻辑 Bug，`pr-truce` 补齐这一层粒度。
-- **对比 Danger JS**：Danger JS 适合编写定制 CI 检查脚本，不内置轮次状态机、第 1 轮清单锁、`/defer` 建 Issue 和熔断逻辑。
+- **对比 Danger JS**：Danger JS 适合编写定制 CI 检查脚本，不内置轮次状态机、三档阻断/确认/非阻断分诊、`/defer` 建 Issue 和熔断逻辑。
 
 ## 本地开发与协议
 

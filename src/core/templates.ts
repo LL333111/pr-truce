@@ -40,7 +40,7 @@ ${checksLine}
 
 concurrency:
   group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   truce:
@@ -130,6 +130,7 @@ circuit_breaker:
 gate:
   check_name: "PR Truce Gate"
   fail_on_circuit_breaker: false
+  fail_on_needs_triage: false
 
 dashboard:
   show_footer: true

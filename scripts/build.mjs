@@ -48,6 +48,19 @@ await Promise.all([
       js: ESM_REQUIRE_SHIM,
     },
   }),
+  build({
+    entryPoints: ["src/core/playground.ts"],
+    outfile: "docs/playground-engine.js",
+    bundle: true,
+    platform: "browser",
+    target: "es2022",
+    format: "iife",
+    globalName: "PrTruceCore",
+    minify: true,
+    sourcemap: false,
+  }),
 ]);
 
-console.log("Built dist/action/index.js, dist/cli/index.js, dist/core/index.js");
+console.log(
+  "Built dist/action/index.js, dist/cli/index.js, dist/core/index.js, docs/playground-engine.js",
+);

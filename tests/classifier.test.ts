@@ -428,4 +428,82 @@ describe("classifyThread", () => {
     expect(linterBot.isBotOrigin).toBe(false);
     expect(linterBot.severity).toBe("blocking");
   });
+
+  it("never upgrades explicit AI nits containing 'debug' or 'error', ignores quoted/fenced commands, and supports PAT receipts", () => {
+    const aiDebugNit = classifyThread(
+      makeThread("nit: rename debugFlag and errorHandler", {
+        author: "coderabbitai[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(aiDebugNit.severity).toBe("non_blocking");
+
+    const aiEmojiNit = classifyThread(
+      makeThread("_🧹 Nitpick_: consider extracting errorCount helper", {
+        author: "coderabbitai[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(aiEmojiNit.severity).toBe("non_blocking");
+
+    const aiNonBlockingDecoration = classifyThread(
+      makeThread("suggestion (non-blocking): handle debug error logging later", {
+        author: "cursor[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(aiNonBlockingDecoration.severity).toBe("non_blocking");
+
+    // Quoted or fenced slash commands must be ignored
+    const quotedAndFenced = classifyThread(
+      makeThread("blocking: real bug", {
+        replies: [
+          { author: "bob", body: "> /defer\n```\n/non-blocking\n```\nStill needs a fix." },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+    );
+    expect(quotedAndFenced.severity).toBe("blocking");
+    expect(quotedAndFenced.deferPending).toBeUndefined();
+
+    // Unauthorized PR author /defer must NOT set deferPending
+    const unauthorizedDefer = classifyThread(
+      makeThread("blocking: real bug", {
+        replies: [{ author: "alice", body: "/defer" }],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+    );
+    expect(unauthorizedDefer.deferPending).toBeUndefined();
+
+    // PAT (non-bot trustedActorLogin) defer receipt marks thread deferred; DEFER_ERROR_MARKER clears pending
+    const patDeferred = classifyThread(
+      makeThread("blocking: real bug", {
+        replies: [
+          { author: "bob", body: "/defer" },
+          {
+            author: "carol-pat",
+            isBot: false,
+            body: `${formatDeferReceiptMarker(77, "https://github.com/acme/demo/issues/77")}\nDeferred`,
+          },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+      { trustedActorLogin: "carol-pat" },
+    );
+    expect(patDeferred.severity).toBe("non_blocking");
+    expect(patDeferred.isDeferred).toBe(true);
+    expect(patDeferred.deferredIssueNumber).toBe(77);
+  });
 });

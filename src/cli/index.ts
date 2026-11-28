@@ -1,6 +1,7 @@
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   DEFAULT_CONFIG,
   distillRulesFromPrs,
@@ -95,13 +96,28 @@ function resolveToken(): string | undefined {
   return undefined;
 }
 
-interface ParsedArgs {
+export interface ParsedArgs {
   command: string;
   target?: string;
   flags: Record<string, string | boolean>;
 }
 
-function parseArgs(argv: string[]): ParsedArgs {
+const BOOLEAN_FLAGS = new Set([
+  "force",
+  "no-color",
+  "include-bots",
+  "include-external",
+  "defer",
+  "help",
+]);
+
+export function parsePositiveInt(raw: string | boolean | undefined, fallback: number): number {
+  if (typeof raw !== "string") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+export function parseArgs(argv: string[]): ParsedArgs {
   const args = argv.slice(2);
   const command = args[0] ?? "help";
   const flags: Record<string, string | boolean> = {};
@@ -116,7 +132,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
-        if (next && !next.startsWith("--")) {
+        if (!BOOLEAN_FLAGS.has(key) && next && !next.startsWith("--")) {
           flags[key] = next;
           i += 1;
         } else {
@@ -145,10 +161,10 @@ function parseRepoSlug(slug?: string): { owner: string; repo: string } {
 
 async function runAudit(target: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
   const { owner, repo } = parseRepoSlug(target);
-  const limit = Number.parseInt(String(flags.limit ?? "30"), 10) || 30;
+  const limit = parsePositiveInt(flags.limit, 30);
   const maxRoundsFlag = flags["max-rounds"];
   const explicitMaxRounds =
-    typeof maxRoundsFlag === "string" ? Number.parseInt(maxRoundsFlag, 10) : undefined;
+    typeof maxRoundsFlag === "string" ? parsePositiveInt(maxRoundsFlag, 0) : undefined;
   const format = String(flags.format ?? "terminal").toLowerCase();
   const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
@@ -206,8 +222,8 @@ function parseDistillTarget(raw: unknown): DistillTarget {
 
 async function runDistill(target: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
   const { owner, repo } = parseRepoSlug(target);
-  const limit = Number.parseInt(String(flags.limit ?? "50"), 10) || 50;
-  const minOccurrences = Number.parseInt(String(flags["min-occurrences"] ?? "2"), 10) || 2;
+  const limit = parsePositiveInt(flags.limit, 50);
+  const minOccurrences = parsePositiveInt(flags["min-occurrences"], 2);
   const includeBots = flags["include-bots"] === true;
   const trustedAuthorsOnly = flags["include-external"] !== true;
   const distillTarget = parseDistillTarget(flags.target);
@@ -236,7 +252,7 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
 
 function runInit(flags: Record<string, string | boolean>): void {
   const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
-  const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
+  const maxRounds = parsePositiveInt(flags["max-rounds"], 3);
   const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.2.0";
   const mode: ActionMode = String(flags.mode ?? "summary").toLowerCase() === "gate" ? "gate" : "summary";
   const enableDefer = flags.defer === true;
@@ -353,7 +369,13 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-  process.exitCode = 1;
-});
+const isDirectExecution =
+  typeof process.argv[1] === "string" &&
+  pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectExecution) {
+  main().catch((err) => {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  });
+}

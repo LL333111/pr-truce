@@ -135,8 +135,8 @@ export function distillRulesFromPrs(
       }
       if (
         trustedAuthorsOnly &&
-        root.authorAssociation &&
-        !TRUSTED_ASSOCIATIONS.has(root.authorAssociation.toUpperCase())
+        (!root.authorAssociation ||
+          !TRUSTED_ASSOCIATIONS.has(root.authorAssociation.toUpperCase()))
       ) {
         continue;
       }

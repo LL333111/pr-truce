@@ -122,6 +122,7 @@ export interface CircuitBreakerConfig {
 export interface GateConfig {
   check_name: string;
   fail_on_circuit_breaker: boolean;
+  fail_on_needs_triage: boolean;
 }
 
 export interface DashboardConfig {
@@ -160,6 +161,7 @@ export interface ClassifiedThread {
   isScopeCreep: boolean;
   isPingPongThread: boolean;
   replyCount: number;
+  humanReplyCount: number;
   summary: string;
   url?: string;
 }
@@ -251,6 +253,7 @@ export interface AuditReport {
   generatedAt: string;
   prsAnalyzed: number;
   maxRoundsThreshold: number;
+  maxThreadRepliesThreshold: number;
   averageRounds: number;
   medianRounds: number;
   p90Rounds: number;

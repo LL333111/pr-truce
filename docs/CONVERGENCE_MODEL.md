@@ -34,5 +34,5 @@ Each thread is classified deterministically in strict precedence order:
 ## 3. Attention Set & Convergence Signals (`src/core/rounds.ts`, `src/core/engine.ts`)
 
 - **Decisive Review State:** Only `APPROVED` and `CHANGES_REQUESTED` reviews update a reviewer's approval/change-request status; inline `COMMENTED` thread replies do not erase an earlier `APPROVED` or `CHANGES_REQUESTED` verdict.
-- **Blocking-Only Gate (`PR Truce Gate`):** Passes when `completeness.complete === true` and `unresolvedBlocking.length === 0` (and circuit breaker is not tripped with `fail_on_circuit_breaker: true`), even while optional `nit` threads remain open.
+- **Blocking-Only Gate (`PR Truce Gate`):** Passes when `completeness.complete === true` and `unresolvedBlocking.length === 0` (and neither `fail_on_needs_triage` with open triage threads nor `fail_on_circuit_breaker` with a tripped breaker is triggered), even while optional `nit` threads remain open.
 - **Optional Circuit Breaker:** Disabled by default (`circuit_breaker.enabled: false`). When enabled, flags PRs where `currentRound > max_rounds` with remaining unresolved blocking items, or any unresolved non-deferred blocking/triage thread has `>= max_thread_replies` human replies. Cleared when a maintainer or non-author reviewer posts `/sync-resolved <decision>`.

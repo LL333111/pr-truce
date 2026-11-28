@@ -14,6 +14,7 @@ export interface GitHubClientOptions {
   token?: string;
   apiUrl?: string;
   graphqlUrl?: string;
+  timeoutMs?: number;
 }
 
 interface GraphQlResponse<T> {
@@ -257,7 +258,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
         headRefOid
         author { login }
         labels(first: 20) { nodes { name } }
-        commits(last: 50) {
+        commits(first: 50) {
           nodes {
             commit {
               oid
@@ -420,6 +421,7 @@ export class GitHubClient {
   private readonly token?: string;
   private readonly apiUrl: string;
   private readonly graphqlUrl: string;
+  private readonly timeoutMs: number;
 
   constructor(options: GitHubClientOptions = {}) {
     this.token = options.token;
@@ -429,6 +431,7 @@ export class GitHubClient {
     );
     this.graphqlUrl =
       options.graphqlUrl ?? process.env.GITHUB_GRAPHQL_URL ?? `${this.apiUrl}/graphql`;
+    this.timeoutMs = options.timeoutMs ?? 15_000;
   }
 
   private headers(): Record<string, string> {
@@ -444,6 +447,24 @@ export class GitHubClient {
     return h;
   }
 
+  async fetchViewerLogin(): Promise<string | undefined> {
+    if (!this.token) return undefined;
+    try {
+      const res = await fetch(`${this.apiUrl}/user`, {
+        method: "GET",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!res.ok) return undefined;
+      const json = (await res.json()) as { login?: unknown };
+      return typeof json.login === "string" && json.login.trim().length > 0
+        ? json.login.trim()
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
     if (!this.token) {
       throw new Error(
@@ -454,6 +475,7 @@ export class GitHubClient {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     if (!res.ok) {
@@ -476,6 +498,7 @@ export class GitHubClient {
       method,
       headers: this.headers(),
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     if (!res.ok) {
@@ -502,6 +525,7 @@ export class GitHubClient {
     const res = await fetch(`${this.apiUrl}/repos/${owner}/${repo}/contents/${encodedPath}${query}`, {
       method: "GET",
       headers: this.headers(),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     if (res.status === 404) return null;
@@ -790,6 +814,8 @@ export class GitHubClient {
           id: String(c.id),
           authorLogin: c.user?.login ?? "ghost",
           authorIsBot: c.user?.type === "Bot",
+          authorAssociation:
+            typeof c.author_association === "string" ? c.author_association : undefined,
           body: c.body ?? "",
           createdAt: c.created_at,
           url: c.html_url,
@@ -842,20 +868,39 @@ export class GitHubClient {
     prNumber: number,
     body: string,
     marker: string,
+    options: { actorLogin?: string } = {},
   ): Promise<{ id: number; updated: boolean }> {
     const MAX_COMMENT_PAGES = 15;
+    const actorLower = options.actorLogin?.toLowerCase();
+
     for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
-      const comments = await this.rest<Array<{ id: number; body?: string }>>(
+      const comments = await this.rest<
+        Array<{ id: number; body?: string; user?: { login?: string; type?: string } }>
+      >(
         "GET",
         `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`,
       );
 
-      const existing = comments.find((c) => c.body?.includes(marker));
-      if (existing) {
-        await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
-          body,
-        });
-        return { id: existing.id, updated: true };
+      const candidates = comments.filter((c) => {
+        if (!c.body?.includes(marker)) return false;
+        if (!c.user) return true;
+        if (c.user.type === "Bot") return true;
+        return Boolean(actorLower && c.user.login?.toLowerCase() === actorLower);
+      });
+
+      for (const existing of candidates) {
+        try {
+          await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
+            body,
+          });
+          return { id: existing.id, updated: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes("(403)") || msg.toLowerCase().includes("resource not accessible")) {
+            continue;
+          }
+          throw err;
+        }
       }
 
       if (comments.length < 100) {
@@ -888,12 +933,12 @@ export class GitHubClient {
         ? customTitle.trim()
         : `Follow-up from PR #${prNumber}: ${extractSummary(root?.body ?? loc, 72)}`;
 
-    const bodyLines = [
+    const bodyLines: Array<string | null> = [
       `Deferred from [${owner}/${repo}#${prNumber}](${prUrl}) by @${requestedBy} via \`/defer\`.`,
       "",
       `- **File:** \`${loc}\``,
-      root?.url ? `- **Original thread:** [View review comment](${root.url})` : "",
-      root ? `- **Raised by:** @${root.authorLogin}` : "",
+      root?.url ? `- **Original thread:** [View review comment](${root.url})` : null,
+      root ? `- **Raised by:** @${root.authorLogin}` : null,
       "",
       "### Original Review Comment",
       "",
@@ -903,7 +948,8 @@ export class GitHubClient {
       "",
       "---",
       "_Created automatically by **PR Truce** to keep PR reviews converging._",
-    ].filter((l) => l !== "");
+    ];
+    const bodyText = bodyLines.filter((l): l is string => l !== null).join("\n");
 
     // Ensure labels exist without failing issue creation if permissions are tight
     for (const label of labels) {
@@ -917,7 +963,7 @@ export class GitHubClient {
       `/repos/${owner}/${repo}/issues`,
       {
         title,
-        body: bodyLines.join("\n"),
+        body: bodyText,
         labels,
       },
     );

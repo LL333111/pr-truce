@@ -7,7 +7,13 @@ import type {
   SnapshotCompleteness,
   TruceConfig,
 } from "./types.js";
-import { classifyThread, DEFER_ERROR_MARKER, isBotAccount, isKnownBot } from "./classifier.js";
+import {
+  classifyThread,
+  DEFER_ERROR_MARKER,
+  isBotAccount,
+  isKnownBot,
+  stripQuotedAndFenced,
+} from "./classifier.js";
 import {
   computeAttentionState,
   computeRoundMilestones,
@@ -60,7 +66,7 @@ function findLatestSyncResolution(
     const isReviewer = humanReviewers.has(commenterLower);
     if (!isMaintainer && !isReviewer) continue;
 
-    const match = comment.body.match(SYNC_RESOLVED_RE);
+    const match = stripQuotedAndFenced(comment.body).match(SYNC_RESOLVED_RE);
     if (match) {
       const ms = toMs(comment.createdAt);
       if (!latest || ms > latest.ms) {
@@ -81,6 +87,7 @@ function findLatestSyncResolution(
 export function evaluateConvergence(
   pr: PullRequestSnapshot,
   config: TruceConfig,
+  options: { trustedActorLogin?: string } = {},
 ): ConvergenceState {
   const milestones = computeRoundMilestones(pr, config);
   const currentRound = milestones.length;
@@ -114,7 +121,7 @@ export function evaluateConvergence(
       ? resolveThreadOriginRound(root.createdAt, milestones)
       : Math.max(1, currentRound);
 
-    const cls = classifyThread(thread, originRound, config, pr.authorLogin);
+    const cls = classifyThread(thread, originRound, config, pr.authorLogin, options);
     const isPostRoundOne = originRound > config.lock_contract_round;
     const isLockedContractItem =
       cls.severity === "blocking" && originRound <= config.lock_contract_round;
@@ -159,6 +166,7 @@ export function evaluateConvergence(
       isScopeCreep,
       isPingPongThread,
       replyCount,
+      humanReplyCount: humanReplies,
       summary: cls.summary,
       url: root?.url,
     };
@@ -234,9 +242,12 @@ export function evaluateConvergence(
 
   // Compute Gate Verdict
   const blockingClear = unresolvedBlocking.length === 0;
+  const triageBlocksGate =
+    config.gate.fail_on_needs_triage && unresolvedNeedsTriage.length > 0;
   const breakerBlocksGate =
     config.circuit_breaker.enabled && config.gate.fail_on_circuit_breaker && circuitBreaker.tripped;
-  const gatePassed = completeness.complete && blockingClear && !breakerBlocksGate;
+  const gatePassed =
+    completeness.complete && blockingClear && !triageBlocksGate && !breakerBlocksGate;
 
   const roundLabel =
     currentRound === 0 ? "Waiting for initial review" : `Round ${currentRound}/${config.max_rounds}`;
@@ -272,6 +283,9 @@ export function evaluateConvergence(
       unresolvedNeedsTriage.length > 0
         ? `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.`
         : "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging.";
+  } else if (triageBlocksGate && blockingClear && !breakerBlocksGate) {
+    gateTitle = `${unresolvedNeedsTriage.length} thread(s) awaiting confirmation · ${roundLabel}`;
+    gateSummary = `Confirm the remaining ${unresolvedNeedsTriage.length} unlabeled thread(s) with \`/blocking\` or \`/non-blocking\` (\`fail_on_needs_triage\` is enabled).`;
   } else if (breakerBlocksGate && blockingClear) {
     gateTitle = `Circuit breaker tripped · Sync needed (${roundLabel})`;
     gateSummary = "Sync alignment is required to clear the circuit breaker (`fail_on_circuit_breaker` is enabled).";
