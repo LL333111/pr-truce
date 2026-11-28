@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { classifyThread, DEFAULT_CONFIG, mergeConfig } from "../src/core/index.js";
+import {
+  classifyThread,
+  DEFER_ERROR_MARKER,
+  DEFAULT_CONFIG,
+  formatDeferReceiptMarker,
+  isAuthorizedToDefer,
+  mergeConfig,
+} from "../src/core/index.js";
 import type { ReviewThread } from "../src/core/types.js";
 
 function makeThread(
@@ -8,7 +15,7 @@ function makeThread(
     author?: string;
     isBot?: boolean;
     reviewState?: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED";
-    replies?: Array<{ author: string; body: string }>;
+    replies?: Array<{ author: string; body: string; isBot?: boolean }>;
   } = {},
 ): ReviewThread {
   return {
@@ -28,7 +35,7 @@ function makeThread(
       ...(opts.replies ?? []).map((r, i) => ({
         id: `c${i + 2}`,
         authorLogin: r.author,
-        authorIsBot: false,
+        authorIsBot: r.isBot ?? false,
         body: r.body,
         createdAt: `2026-11-20T1${i + 1}:00:00Z`,
       })),
@@ -85,10 +92,10 @@ describe("classifyThread", () => {
     ).toBe("blocking");
   });
 
-  it("honors slash command overrides (/non-blocking, /blocking, /defer)", () => {
+  it("honors slash overrides and requires a verified bot receipt for /defer", () => {
     const downgraded = classifyThread(
       makeThread("issue: refactor helper", {
-        replies: [{ author: "bob", body: "Actually fine for later /non-blocking" }],
+        replies: [{ author: "bob", body: "Actually fine for later\n/non-blocking" }],
       }),
       1,
       DEFAULT_CONFIG,
@@ -97,22 +104,81 @@ describe("classifyThread", () => {
 
     const upgraded = classifyThread(
       makeThread("nit: maybe check timeout", {
-        replies: [{ author: "bob", body: "On second thought this causes hangs /blocking" }],
+        replies: [{ author: "bob", body: "On second thought this causes hangs\n/blocking" }],
       }),
       1,
       DEFAULT_CONFIG,
     );
     expect(upgraded.severity).toBe("blocking");
 
-    const deferred = classifyThread(
+    // Raw /defer text alone must NOT clear a blocking thread
+    const unverifiedDefer = classifyThread(
       makeThread("issue: extract retry policy", {
         replies: [{ author: "alex", body: "/defer Extract retry policy helper" }],
       }),
       1,
       DEFAULT_CONFIG,
     );
-    expect(deferred.severity).toBe("non_blocking");
-    expect(deferred.isDeferred).toBe(true);
+    expect(unverifiedDefer.severity).toBe("blocking");
+    expect(unverifiedDefer.isDeferred).toBe(false);
+    expect(unverifiedDefer.deferPending).toBe(true);
+
+    // Verified bot receipt DOES mark the thread deferred with issue metadata
+    const verifiedDefer = classifyThread(
+      makeThread("issue: extract retry policy", {
+        replies: [
+          { author: "bob", body: "/defer Extract retry policy helper" },
+          {
+            author: "github-actions[bot]",
+            isBot: true,
+            body: `${formatDeferReceiptMarker(42, "https://github.com/acme/demo/issues/42")}\nDeferred to follow-up issue #42.`,
+          },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(verifiedDefer.severity).toBe("non_blocking");
+    expect(verifiedDefer.isDeferred).toBe(true);
+    expect(verifiedDefer.deferredIssueNumber).toBe(42);
+    expect(verifiedDefer.deferredIssueUrl).toBe("https://github.com/acme/demo/issues/42");
+    expect(verifiedDefer.deferPending).toBe(false);
+
+    // Subsequent /blocking overrides an earlier defer receipt
+    const reblocked = classifyThread(
+      makeThread("issue: extract retry policy", {
+        replies: [
+          { author: "bob", body: "/defer" },
+          {
+            author: "github-actions[bot]",
+            isBot: true,
+            body: formatDeferReceiptMarker(42, "https://github.com/acme/demo/issues/42"),
+          },
+          { author: "bob", body: "Actually needed in this PR\n/blocking" },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(reblocked.severity).toBe("blocking");
+    expect(reblocked.isDeferred).toBe(false);
+
+    // Bot error reply mentioning /defer must not mark deferPending or change severity
+    const botErrorReply = classifyThread(
+      makeThread("nit: minor naming", {
+        replies: [
+          {
+            author: "github-actions[bot]",
+            isBot: true,
+            body: `${DEFER_ERROR_MARKER}\nCould not defer — reply \`/defer\` again or \`/blocking\` later.`,
+          },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(botErrorReply.severity).toBe("non_blocking");
+    expect(botErrorReply.deferPending).toBeUndefined();
   });
 
   it("applies AI bot policy to downgrade nits and cap rounds while keeping real bugs", () => {
@@ -149,7 +215,7 @@ describe("classifyThread", () => {
     expect(aiPastCap.suppressedByAiCap).toBe(true);
   });
 
-  it("falls back to review_state for unlabeled human comments", () => {
+  it("places unlabeled COMMENTED human comments into needs_triage by default and honors configured fallbacks", () => {
     const fromChangesRequested = classifyThread(
       makeThread("Please check what happens when payload is empty.", {
         reviewState: "CHANGES_REQUESTED",
@@ -159,14 +225,32 @@ describe("classifyThread", () => {
     );
     expect(fromChangesRequested.severity).toBe("blocking");
 
-    const fromCommented = classifyThread(
-      makeThread("Curious why we chose Map over Record here?", {
+    const fromCommentedDefault = classifyThread(
+      makeThread("This looks like it leaks memory on retry.", {
         reviewState: "COMMENTED",
       }),
       1,
       DEFAULT_CONFIG,
     );
-    expect(fromCommented.severity).toBe("non_blocking");
+    expect(fromCommentedDefault.severity).toBe("needs_triage");
+
+    const fromApproved = classifyThread(
+      makeThread("Tiny thought on naming.", {
+        reviewState: "APPROVED",
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(fromApproved.severity).toBe("non_blocking");
+
+    const reviewStateCfg = mergeConfig({ classification: { unlabeled_mode: "review_state" } });
+    expect(
+      classifyThread(
+        makeThread("Curious why we chose Map over Record here?", { reviewState: "COMMENTED" }),
+        1,
+        reviewStateCfg,
+      ).severity,
+    ).toBe("non_blocking");
 
     const strictConfig = mergeConfig({ classification: { unlabeled_mode: "blocking" } });
     expect(
@@ -176,5 +260,172 @@ describe("classifyThread", () => {
         strictConfig,
       ).severity,
     ).toBe("blocking");
+  });
+
+  it("enforces /defer authorization rules cleanly", () => {
+    // PR author cannot self-defer a human review thread
+    expect(
+      isAuthorizedToDefer({
+        requester: "alice",
+        prAuthor: "alice",
+        threadAuthor: "bob",
+        threadAuthorIsBot: false,
+        authorAssociation: "COLLABORATOR",
+        allowedAuthors: "reviewer_or_maintainer",
+      }).allowed,
+    ).toBe(false);
+
+    // Original thread reviewer can defer their own thread
+    expect(
+      isAuthorizedToDefer({
+        requester: "bob",
+        prAuthor: "alice",
+        threadAuthor: "bob",
+        threadAuthorIsBot: false,
+        authorAssociation: "CONTRIBUTOR",
+        allowedAuthors: "reviewer_or_maintainer",
+      }).allowed,
+    ).toBe(true);
+
+    // Maintainer can defer a human reviewer's thread
+    expect(
+      isAuthorizedToDefer({
+        requester: "carol",
+        prAuthor: "alice",
+        threadAuthor: "bob",
+        threadAuthorIsBot: false,
+        authorAssociation: "MEMBER",
+        allowedAuthors: "reviewer_or_maintainer",
+      }).allowed,
+    ).toBe(true);
+
+    // PR author CAN defer a bot comment under reviewer_or_maintainer
+    expect(
+      isAuthorizedToDefer({
+        requester: "alice",
+        prAuthor: "alice",
+        threadAuthor: "coderabbitai[bot]",
+        threadAuthorIsBot: true,
+        authorAssociation: "CONTRIBUTOR",
+        allowedAuthors: "reviewer_or_maintainer",
+      }).allowed,
+    ).toBe(true);
+
+    // maintainer mode requires OWNER/MEMBER/COLLABORATOR
+    expect(
+      isAuthorizedToDefer({
+        requester: "bob",
+        prAuthor: "alice",
+        threadAuthor: "bob",
+        threadAuthorIsBot: false,
+        authorAssociation: "CONTRIBUTOR",
+        allowedAuthors: "maintainer",
+      }).allowed,
+    ).toBe(false);
+  });
+
+  it("avoids false-positive label/decoration/optional/mid-sentence matches and enforces slash auth", () => {
+    // Hyphenated words are not conventional labels
+    expect(
+      classifyThread(makeThread("Security-wise this looks fine.", { reviewState: "COMMENTED" }), 1, DEFAULT_CONFIG)
+        .severity,
+    ).toBe("needs_triage");
+    expect(
+      classifyThread(makeThread("Bug-free, LGTM", { reviewState: "COMMENTED" }), 1, DEFAULT_CONFIG).severity,
+    ).toBe("needs_triage");
+
+    // Substring "nit" inside words like sanitization/unit must not downgrade blocking labels
+    expect(
+      classifyThread(makeThread("security (input sanitization): sanitize SQL input"), 1, DEFAULT_CONFIG).severity,
+    ).toBe("blocking");
+    expect(
+      classifyThread(makeThread("issue (unit tests): add edge-case tests"), 1, DEFAULT_CONFIG).severity,
+    ).toBe("blocking");
+
+    // Negated "optional" must not downgrade CHANGES_REQUESTED feedback
+    expect(
+      classifyThread(
+        makeThread("This null check is not optional in production.", { reviewState: "CHANGES_REQUESTED" }),
+        1,
+        DEFAULT_CONFIG,
+      ).severity,
+    ).toBe("blocking");
+
+    // Mid-sentence slash commands must not trigger overrides
+    const midSentence = classifyThread(
+      makeThread("blocking: keep guard", {
+        replies: [
+          { author: "bob", body: "Please do not /defer this yet" },
+          { author: "bob", body: "We should not /non-blocking this either" },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(midSentence.severity).toBe("blocking");
+    expect(midSentence.deferPending).toBeUndefined();
+
+    // Human comment forging a defer receipt marker must be ignored
+    const spoofed = classifyThread(
+      makeThread("blocking: real security bug", {
+        replies: [
+          {
+            author: "alice",
+            isBot: false,
+            body: formatDeferReceiptMarker(999, "https://github.com/acme/demo/issues/999"),
+          },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+    );
+    expect(spoofed.severity).toBe("blocking");
+    expect(spoofed.isDeferred).toBe(false);
+
+    // Unauthorized /blocking or PR-author self /non-blocking must be ignored
+    const unauthSlash = classifyThread(
+      makeThread("nit: minor rename", {
+        replies: [{ author: "stranger", body: "/blocking" }],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+    );
+    expect(unauthSlash.severity).toBe("non_blocking");
+
+    const selfDowngrade = classifyThread(
+      makeThread("blocking: missing auth check", {
+        replies: [{ author: "alice", body: "/non-blocking" }],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+    );
+    expect(selfDowngrade.severity).toBe("blocking");
+
+    // AI critical issue with 💡 emoji stays blocking even when GraphQL login omits [bot]
+    const aiCriticalWithBulb = classifyThread(
+      makeThread("⚠️ Potential issue: SQL injection\n\n💡 Consider parameterized queries", {
+        author: "coderabbitai",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(aiCriticalWithBulb.isBotOrigin).toBe(true);
+    expect(aiCriticalWithBulb.severity).toBe("blocking");
+
+    // Non-AI linter bot is not matched as an AI reviewer in known_bots
+    const linterBot = classifyThread(
+      makeThread("blocking: unused import detected", {
+        author: "reviewdog",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(linterBot.isBotOrigin).toBe(false);
+    expect(linterBot.severity).toBe("blocking");
   });
 });

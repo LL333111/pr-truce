@@ -1,8 +1,15 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   DASHBOARD_MARKER,
+  DEFER_ERROR_MARKER,
   evaluateConvergence,
+  formatDeferReceiptMarker,
+  inspectThreadDeferState,
+  isAuthorizedToDefer,
+  isBotAccount,
+  isKnownBot,
   mergeConfig,
   parseConfigYaml,
   renderDashboard,
@@ -21,18 +28,41 @@ function setOutput(name: string, value: string): void {
   appendFileSync(outputPath, `${name}=${value}\n`, "utf8");
 }
 
-function loadConfig(configPath: string, maxRoundsOverride?: string): TruceConfig {
-  const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
-  const fullPath = resolve(workspace, configPath);
-
+async function loadTrustedConfig(
+  client: GitHubClient,
+  owner: string,
+  repo: string,
+  baseRef: string | undefined,
+  configPath: string,
+  maxRoundsOverride?: string,
+  modeOverride?: string,
+): Promise<TruceConfig> {
   let config: TruceConfig;
-  if (existsSync(fullPath)) {
-    const raw = readFileSync(fullPath, "utf8");
-    config = parseConfigYaml(raw);
-    console.log(`[pr-truce] Loaded config from ${configPath}`);
+  if (baseRef) {
+    try {
+      const raw = await client.fetchFileContent(owner, repo, configPath, baseRef);
+      if (raw !== null) {
+        config = parseConfigYaml(raw);
+        console.log(`[pr-truce] Loaded config from ${configPath} on base ref '${baseRef}'`);
+      } else {
+        config = mergeConfig();
+        console.log(
+          `[pr-truce] No config at ${configPath} on base ref '${baseRef}'; using built-in defaults.`,
+        );
+      }
+    } catch (err) {
+      config = mergeConfig();
+      console.warn(
+        `[pr-truce] Could not read ${configPath} from base ref '${baseRef}' (${err instanceof Error ? err.message : String(err)}); using built-in defaults.`,
+      );
+    }
   } else {
     config = mergeConfig();
-    console.log(`[pr-truce] No config at ${configPath}; using built-in defaults.`);
+    console.log("[pr-truce] PR baseRef unavailable; using built-in config defaults.");
+  }
+
+  if (modeOverride === "summary" || modeOverride === "gate") {
+    config = { ...config, mode: modeOverride };
   }
 
   if (maxRoundsOverride) {
@@ -45,7 +75,10 @@ function loadConfig(configPath: string, maxRoundsOverride?: string): TruceConfig
   return config;
 }
 
-const DEFER_CMD_RE = /(?:^|\n)\s*\/defer(?:\s+(.*))?/i;
+function isPermissionDeniedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes("(403)") || msg.toLowerCase().includes("resource not accessible");
+}
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 function readEventPayload(): any {
@@ -60,6 +93,7 @@ function readEventPayload(): any {
 export async function runAction(): Promise<void> {
   const token = getInput("github-token") || process.env.GITHUB_TOKEN || "";
   const configPath = getInput("config-path", ".github/pr-truce.yml");
+  const modeOverride = getInput("mode").toLowerCase();
   const maxRoundsOverride = getInput("max-rounds");
   const dryRun = getInput("dry-run", "false").toLowerCase() === "true";
 
@@ -76,6 +110,8 @@ export async function runAction(): Promise<void> {
   if (
     (eventName === "issue_comment" || eventName === "pull_request_review_comment") &&
     (commentBody.includes(DASHBOARD_MARKER) ||
+      commentBody.includes(DEFER_ERROR_MARKER) ||
+      commentBody.includes("<!-- pr-truce:deferred") ||
       (commentAuthorType === "Bot" && commentBody.includes("PR Truce")))
   ) {
     console.log("[pr-truce] Ignoring own bot comment event.");
@@ -99,79 +135,158 @@ export async function runAction(): Promise<void> {
   }
 
   const [owner, repo] = repoFullName.split("/") as [string, string];
-  const config = loadConfig(configPath, maxRoundsOverride);
   const client = new GitHubClient({ token });
 
-  // Fetch initial snapshot
+  // Fetch PR snapshot first so config is read securely from the PR's base branch
   let pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
+  const config = await loadTrustedConfig(
+    client,
+    owner,
+    repo,
+    pr.baseRef,
+    configPath,
+    maxRoundsOverride,
+    modeOverride,
+  );
 
-  // Handle `/defer [optional title]` on a review comment thread
-  if (
-    eventName === "pull_request_review_comment" &&
-    payload.action === "created" &&
-    config.defer.enabled
-  ) {
-    const deferMatch = commentBody.match(DEFER_CMD_RE);
-    if (deferMatch) {
-      const commentId = String(payload.comment?.id ?? "");
-      const targetThread = pr.threads.find((t) =>
-        t.comments.some((c) => c.id === commentId),
-      );
+  // Reconcile ALL unresolved threads with pending `/defer` requests on every run
+  // (immune to cancel-in-progress races, edited comments, and prior transient failures)
+  if (config.defer.enabled) {
+    let needsSnapshotRefresh = false;
 
-      if (targetThread && !targetThread.isResolved) {
-        const customTitle = deferMatch[1]?.trim();
-        const requester = payload.comment?.user?.login ?? pr.authorLogin;
+    for (const targetThread of pr.threads) {
+      if (targetThread.isResolved) continue;
+      const root = targetThread.comments[0];
+      if (!root) continue;
 
-        if (dryRun) {
-          console.log(`[pr-truce] [dry-run] Would defer thread ${targetThread.id} to issue.`);
-        } else {
-          const issue = await client.createDeferIssue(
-            owner,
-            repo,
-            prNumber,
-            pr.url,
-            targetThread,
-            requester,
-            customTitle,
-            config.defer.issue_labels,
-          );
+      const inspection = inspectThreadDeferState(targetThread, pr.authorLogin, config);
+      if (inspection.kind === "none" || !inspection.deferComment) continue;
 
-          let resolved = false;
-          if (config.defer.resolve_thread && targetThread.id.startsWith("PRRT_")) {
-            resolved = await client
-              .resolveReviewThread(targetThread.id)
-              .then(() => true)
-              .catch((err) => {
-                console.warn(
-                  `[pr-truce] Auto-resolve skipped (default GITHUB_TOKEN cannot call resolveReviewThread; pass a PAT to auto-resolve): ${String(err)}`,
-                );
-                return false;
-              });
-          }
+      const rootCommentId = Number.parseInt(root.id, 10);
+      const requester = inspection.deferComment.authorLogin;
+      const authorAssociation = inspection.deferComment.authorAssociation;
 
-          const rootCommentId = Number.parseInt(targetThread.comments[0]?.id ?? commentId, 10);
-          if (Number.isFinite(rootCommentId)) {
-            const resolveNote = resolved
-              ? "Thread resolved by PR Truce."
-              : "Marked non-blocking by PR Truce Gate; resolve this conversation whenever convenient.";
-            await client
-              .replyToReviewComment(
-                owner,
-                repo,
-                prNumber,
-                rootCommentId,
-                `Deferred to follow-up issue #${issue.number} (${issue.url}). ${resolveNote}`,
-              )
-              .catch((err) => console.warn(`[pr-truce] Could not reply to thread: ${String(err)}`));
-          }
+      if (inspection.kind === "already_deferred" && inspection.existingReceipt) {
+        console.log(
+          `[pr-truce] Thread ${targetThread.id} already deferred to #${inspection.existingReceipt.issueNumber}; skipping duplicate issue creation.`,
+        );
+        if (!dryRun && Number.isFinite(rootCommentId)) {
+          await client
+            .replyToReviewComment(
+              owner,
+              repo,
+              prNumber,
+              rootCommentId,
+              `${DEFER_ERROR_MARKER}\nThis thread is already deferred to follow-up issue #${inspection.existingReceipt.issueNumber} (${inspection.existingReceipt.issueUrl}).`,
+            )
+            .catch((err) => console.warn(`[pr-truce] Could not reply to thread: ${String(err)}`));
+        }
+        continue;
+      }
 
-          console.log(
-            `[pr-truce] Deferred thread ${targetThread.id} -> #${issue.number} (auto-resolved=${resolved})`,
-          );
-          // Refresh PR snapshot so dashboard & gate immediately reflect the resolved thread
-          pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
+      const auth = isAuthorizedToDefer({
+        requester,
+        prAuthor: pr.authorLogin,
+        threadAuthor: root.authorLogin,
+        threadAuthorIsBot:
+          isBotAccount(root.authorLogin, root.authorIsBot) ||
+          isKnownBot(root.authorLogin, root.authorIsBot, config),
+        authorAssociation,
+        allowedAuthors: config.defer.allowed_authors,
+      });
+
+      if (!auth.allowed) {
+        console.log(`[pr-truce] Unauthorized /defer by @${requester}: ${auth.reason}`);
+        if (!dryRun && Number.isFinite(rootCommentId)) {
+          await client
+            .replyToReviewComment(
+              owner,
+              repo,
+              prNumber,
+              rootCommentId,
+              `${DEFER_ERROR_MARKER}\nCould not defer this thread: ${auth.reason} The item remains active.`,
+            )
+            .catch((err) => console.warn(`[pr-truce] Could not reply to thread: ${String(err)}`));
+        }
+        continue;
+      }
+
+      if (dryRun) {
+        console.log(`[pr-truce] [dry-run] Would defer thread ${targetThread.id} to issue.`);
+        continue;
+      }
+
+      try {
+        const issue = await client.createDeferIssue(
+          owner,
+          repo,
+          prNumber,
+          pr.url,
+          targetThread,
+          requester,
+          inspection.customTitle,
+          config.defer.issue_labels,
+        );
+
+        let resolved = false;
+        if (config.defer.resolve_thread && targetThread.id.startsWith("PRRT_")) {
+          resolved = await client
+            .resolveReviewThread(targetThread.id)
+            .then(() => true)
+            .catch((err) => {
+              console.warn(
+                `[pr-truce] Auto-resolve skipped (default GITHUB_TOKEN cannot call resolveReviewThread; pass a PAT to auto-resolve): ${String(err)}`,
+              );
+              return false;
+            });
+        }
+
+        if (Number.isFinite(rootCommentId)) {
+          const receiptMarker = formatDeferReceiptMarker(issue.number, issue.url);
+          const resolveNote = resolved
+            ? "Thread resolved by PR Truce."
+            : "Confirmed deferred by PR Truce; resolve this conversation whenever convenient.";
+          await client
+            .replyToReviewComment(
+              owner,
+              repo,
+              prNumber,
+              rootCommentId,
+              `${receiptMarker}\nDeferred to follow-up issue #${issue.number} (${issue.url}). ${resolveNote}`,
+            )
+            .catch((err) => console.warn(`[pr-truce] Could not reply to thread: ${String(err)}`));
+        }
+
+        console.log(
+          `[pr-truce] Deferred thread ${targetThread.id} -> #${issue.number} (auto-resolved=${resolved})`,
+        );
+        needsSnapshotRefresh = true;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(`[pr-truce] /defer issue creation failed: ${errMsg}`);
+        if (Number.isFinite(rootCommentId)) {
+          const permHint =
+            errMsg.includes("403") || errMsg.includes("404")
+              ? " Ensure the workflow has `issues: write` permission (not available on fork PR tokens)."
+              : "";
+          await client
+            .replyToReviewComment(
+              owner,
+              repo,
+              prNumber,
+              rootCommentId,
+              `${DEFER_ERROR_MARKER}\nCould not create follow-up issue (${errMsg}).${permHint} This item remains active — reply \`/defer\` again to retry.`,
+            )
+            .catch((replyErr) =>
+              console.warn(`[pr-truce] Could not post /defer failure reply: ${String(replyErr)}`),
+            );
         }
       }
+    }
+
+    if (needsSnapshotRefresh) {
+      // Refresh PR snapshot so dashboard reflects all verified defer receipts
+      pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
     }
   }
 
@@ -180,46 +295,78 @@ export async function runAction(): Promise<void> {
   const dashboardMarkdown = renderDashboard(state, config);
 
   console.log(
-    `[pr-truce] PR #${pr.number}: Round ${state.currentRound}/${state.maxRounds} | Blocking: ${state.unresolvedBlocking.length} | Nits: ${state.unresolvedNonBlocking.length} | Breaker: ${state.circuitBreaker.tripped} | Gate: ${state.gate.passed ? "PASS" : "FAIL"}`,
+    `[pr-truce] PR #${pr.number} (mode=${config.mode}): Round ${state.currentRound}/${state.maxRounds} | Blocking: ${state.unresolvedBlocking.length} | Confirm: ${state.unresolvedNeedsTriage.length} | Nits: ${state.unresolvedNonBlocking.length} | Complete: ${state.completeness.complete} | Gate: ${state.gate.passed ? "PASS" : "FAIL"}`,
   );
 
   if (dryRun) {
     console.log("\n--- DRY RUN DASHBOARD ---\n" + dashboardMarkdown + "\n-------------------------\n");
   } else {
-    // 1. Update single sticky dashboard comment
-    await client.upsertStickyDashboard(owner, repo, prNumber, dashboardMarkdown, DASHBOARD_MARKER);
+    // 1. Write Check Run FIRST in 'gate' mode so status gate updates even if fork PR permissions block comments/labels
+    if (config.mode === "gate") {
+      await client
+        .upsertCheckRun(owner, repo, pr.headSha, state.gate)
+        .catch((err) => {
+          const hint = isPermissionDeniedError(err)
+            ? "Grant 'checks: write' permission (note: fork PRs receive a read-only GITHUB_TOKEN)."
+            : "Check Run update failed.";
+          console.warn(`[pr-truce] Check Run skipped (${hint}): ${String(err)}`);
+        });
+    }
 
-    // 2. Sync circuit-breaker label (needs-sync)
-    await client.syncLabel(
-      owner,
-      repo,
-      prNumber,
-      config.circuit_breaker.label,
-      state.circuitBreaker.tripped,
-      pr.labels,
-    );
-
-    // 3. Emit native GitHub Check Run (`PR Truce Gate`)
+    // 2. Update single sticky dashboard comment (gracefully degrade on fork PR read-only token 403)
     await client
-      .upsertCheckRun(owner, repo, pr.headSha, state.gate)
-      .catch((err) =>
-        console.warn(
-          `[pr-truce] Check Run skipped (grant 'checks: write' permission to enable required status gate): ${String(err)}`,
-        ),
-      );
+      .upsertStickyDashboard(owner, repo, prNumber, dashboardMarkdown, DASHBOARD_MARKER)
+      .catch((err) => {
+        if (isPermissionDeniedError(err)) {
+          console.warn(
+            `[pr-truce] Sticky comment skipped (403 — fork PRs receive a read-only GITHUB_TOKEN): ${String(err)}`,
+          );
+          return;
+        }
+        throw err;
+      });
+
+    // 3. Sync circuit-breaker label only in 'gate' mode when enabled
+    if (config.mode === "gate" && config.circuit_breaker.enabled) {
+      await client
+        .syncLabel(
+          owner,
+          repo,
+          prNumber,
+          config.circuit_breaker.label,
+          state.circuitBreaker.tripped,
+          pr.labels,
+        )
+        .catch((err) => {
+          if (isPermissionDeniedError(err)) {
+            console.warn(
+              `[pr-truce] Label sync skipped (403 — read-only token on fork PR): ${String(err)}`,
+            );
+            return;
+          }
+          console.warn(`[pr-truce] Label sync failed: ${String(err)}`);
+        });
+    }
   }
 
   // Set GitHub Action outputs
   setOutput("round", String(state.currentRound));
   setOutput("blocking-count", String(state.unresolvedBlocking.length));
+  setOutput("needs-triage-count", String(state.unresolvedNeedsTriage.length));
   setOutput("non-blocking-count", String(state.unresolvedNonBlocking.length));
   setOutput("circuit-breaker-tripped", String(state.circuitBreaker.tripped));
   setOutput("gate-passed", String(state.gate.passed));
   setOutput("waiting-on", state.attention.waitingOn);
+  setOutput("data-complete", String(state.completeness.complete));
 }
 
-// Execute when run directly as GitHub Action entrypoint
-runAction().catch((err) => {
-  console.error(`[pr-truce] Fatal error: ${err instanceof Error ? err.message : String(err)}`);
-  process.exitCode = 1;
-});
+const isDirectExecution =
+  typeof process.argv[1] === "string" &&
+  pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectExecution) {
+  runAction().catch((err) => {
+    console.error(`[pr-truce] Fatal error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  });
+}

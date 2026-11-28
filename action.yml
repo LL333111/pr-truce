@@ -8,13 +8,16 @@ branding:
 
 inputs:
   github-token:
-    description: "GitHub token with pull-requests:write, issues:write, and checks:write permissions."
+    description: "GitHub token (summary mode: pull-requests:write; add issues:write for /defer and checks:write for gate mode)."
     required: false
     default: ${{ github.token }}
   config-path:
     description: "Path to the PR Truce YAML config file in the repository."
     required: false
     default: ".github/pr-truce.yml"
+  mode:
+    description: "Override action mode ('summary' to only update the sticky comment, or 'gate' to also emit Check Runs)."
+    required: false
   max-rounds:
     description: "Override max review rounds before tripping the circuit breaker."
     required: false
@@ -28,6 +31,8 @@ outputs:
     description: "Current review round number for the pull request."
   blocking-count:
     description: "Number of unresolved blocking review threads."
+  needs-triage-count:
+    description: "Number of unresolved unlabeled review threads awaiting confirmation."
   non-blocking-count:
     description: "Number of unresolved non-blocking / nit threads."
   circuit-breaker-tripped:
@@ -36,6 +41,8 @@ outputs:
     description: "Whether the PR Truce blocking-only merge gate passed ('true' or 'false')."
   waiting-on:
     description: "Who currently owns the next action ('author', 'reviewer', 'ready', or 'draft')."
+  data-complete:
+    description: "Whether the PR snapshot was fetched without API truncation ('true' or 'false')."
 
 runs:
   using: "node24"

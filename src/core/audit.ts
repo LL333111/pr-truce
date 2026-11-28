@@ -2,6 +2,7 @@ import type {
   AuditReport,
   PrAuditSummary,
   PullRequestSnapshot,
+  SamplePostRoundOneThread,
   TruceConfig,
 } from "./types.js";
 import { evaluateConvergence } from "./engine.js";
@@ -37,9 +38,10 @@ export function generateAuditReport(
   config: TruceConfig,
 ): AuditReport {
   const summaries: PrAuditSummary[] = [];
+  const postRoundOneCandidates: Array<SamplePostRoundOneThread & { prRounds: number }> = [];
 
   let totalThreads = 0;
-  let totalScopeCreep = 0;
+  let totalPostRoundOne = 0;
   let totalNonBlocking = 0;
   let totalPingPongThreads = 0;
   let totalAiBotThreads = 0;
@@ -47,9 +49,10 @@ export function generateAuditReport(
   for (const pr of prs) {
     const state = evaluateConvergence(pr, config);
     const totalComments = pr.threads.reduce((sum, t) => sum + t.comments.length, 0);
-    const scopeCreepCount = state.classifiedThreads.filter(
+    const postRoundOneThreads = state.classifiedThreads.filter(
       (t) => t.originRound > config.lock_contract_round,
-    ).length;
+    );
+    const postRoundOneCount = postRoundOneThreads.length;
     const nonBlockingCount = state.classifiedThreads.filter(
       (t) => t.severity === "non_blocking",
     ).length;
@@ -58,8 +61,19 @@ export function generateAuditReport(
     ).length;
     const aiBotCount = state.classifiedThreads.filter((t) => t.isBotOrigin).length;
 
+    for (const t of postRoundOneThreads) {
+      postRoundOneCandidates.push({
+        prNumber: pr.number,
+        path: t.thread.line ? `${t.thread.path}:${t.thread.line}` : t.thread.path,
+        summary: t.summary,
+        url: t.url ?? pr.url,
+        round: t.originRound,
+        prRounds: state.currentRound,
+      });
+    }
+
     totalThreads += state.classifiedThreads.length;
-    totalScopeCreep += scopeCreepCount;
+    totalPostRoundOne += postRoundOneCount;
     totalNonBlocking += nonBlockingCount;
     totalPingPongThreads += pingPongCount;
     totalAiBotThreads += aiBotCount;
@@ -74,7 +88,8 @@ export function generateAuditReport(
       daysOpen: daysBetween(pr.createdAt, pr.mergedAt ?? pr.closedAt),
       totalThreads: state.classifiedThreads.length,
       totalComments,
-      scopeCreepThreads: scopeCreepCount,
+      postRoundOneThreads: postRoundOneCount,
+      scopeCreepThreads: postRoundOneCount,
       nonBlockingThreads: nonBlockingCount,
       pingPongThreads: pingPongCount,
       aiBotThreads: aiBotCount,
@@ -97,6 +112,19 @@ export function generateAuditReport(
     .sort((a, b) => b.rounds - a.rounds || b.totalComments - a.totalComments)
     .slice(0, 5);
 
+  const samplePostRoundOneThreads: SamplePostRoundOneThread[] = postRoundOneCandidates
+    .sort((a, b) => b.prRounds - a.prRounds || b.round - a.round)
+    .slice(0, 5)
+    .map(({ prNumber, path, summary, url, round }) => ({
+      prNumber,
+      path,
+      summary,
+      url,
+      round,
+    }));
+
+  const postRoundOnePct = pct(totalPostRoundOne, totalThreads);
+
   return {
     repository,
     generatedAt: new Date().toISOString(),
@@ -110,10 +138,12 @@ export function generateAuditReport(
     pingPongRatePct: pct(pingPongPrs.length, summaries.length),
     averageDaysOpen: avgDays,
     totalThreads,
-    scopeCreepPct: pct(totalScopeCreep, totalThreads),
+    postRoundOnePct,
+    scopeCreepPct: postRoundOnePct,
     nonBlockingPct: pct(totalNonBlocking, totalThreads),
     pingPongThreadPct: pct(totalPingPongThreads, totalThreads),
     aiBotThreadPct: pct(totalAiBotThreads, totalThreads),
+    samplePostRoundOneThreads,
     worstOffenders,
     allPrs: summaries,
   };
@@ -155,7 +185,7 @@ export function renderAuditTerminal(report: AuditReport, useColor = true): strin
     `  Avg PR lifetime   : ${c.bold}${report.averageDaysOpen} days${c.reset}   (${report.totalThreads} review threads)`,
     "",
     `${c.bold}Root-Cause Breakdown${c.reset}`,
-    `  Round 2+ new threads  ${c.yellow}${bar(report.scopeCreepPct)}${c.reset}  ${report.scopeCreepPct.toFixed(1).padStart(5)}%`,
+    `  Opened after Round 1  ${c.yellow}${bar(report.postRoundOnePct)}${c.reset}  ${report.postRoundOnePct.toFixed(1).padStart(5)}%`,
     `  Non-blocking / nits   ${c.cyan}${bar(report.nonBlockingPct)}${c.reset}  ${report.nonBlockingPct.toFixed(1).padStart(5)}%`,
     `  4+ reply threads      ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
     `  AI bot threads        ${c.dim}${bar(report.aiBotThreadPct)}${c.reset}  ${report.aiBotThreadPct.toFixed(1).padStart(5)}%`,
@@ -180,7 +210,7 @@ export function renderAuditTerminal(report: AuditReport, useColor = true): strin
   }
 
   lines.push(
-    `${c.dim}Next: run \`npx pr-truce init\` to add PR Truce Gate (cap at ${report.maxRoundsThreshold} rounds) and /defer.${c.reset}`,
+    `${c.dim}Next: run \`npx pr-truce init\` to add a minimal PR summary comment (no forced checks by default).${c.reset}`,
   );
   lines.push("");
 
@@ -200,7 +230,7 @@ export function renderAuditMarkdown(report: AuditReport): string {
     `| Average review rounds | **${report.averageRounds}** (P50 ${report.medianRounds} · P90 ${report.p90Rounds} · Max **${report.maxRoundsObserved}**) |`,
     `| PRs exceeding ${report.maxRoundsThreshold} rounds | **${report.pingPongPrCount} / ${report.prsAnalyzed} (${report.pingPongRatePct}%)** |`,
     `| Average time open | **${report.averageDaysOpen} days** |`,
-    `| Round 2+ new threads | **${report.scopeCreepPct}%** |`,
+    `| Opened after Round 1 | **${report.postRoundOnePct}%** |`,
     `| Non-blocking / nit threads | **${report.nonBlockingPct}%** |`,
     `| 4+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
     `| AI bot review threads | **${report.aiBotThreadPct}%** |`,
@@ -214,8 +244,20 @@ export function renderAuditMarkdown(report: AuditReport): string {
     lines.push("| :--- | :---: | :---: | :---: | :---: |");
     for (const pr of report.worstOffenders) {
       lines.push(
-        `| [#${pr.number} ${pr.title}](${pr.url}) | **${pr.rounds}** | ${pr.daysOpen}d | ${pr.totalComments} | ${pr.scopeCreepThreads} |`,
+        `| [#${pr.number} ${pr.title}](${pr.url}) | **${pr.rounds}** | ${pr.daysOpen}d | ${pr.totalComments} | ${pr.postRoundOneThreads} |`,
       );
+    }
+    lines.push("");
+  }
+
+  if (report.samplePostRoundOneThreads.length > 0) {
+    lines.push("## Sample Threads Opened After Round 1");
+    lines.push("");
+    for (const sample of report.samplePostRoundOneThreads) {
+      const ref = sample.url
+        ? `[PR #${sample.prNumber} (\`${sample.path}\`)](${sample.url})`
+        : `PR #${sample.prNumber} (\`${sample.path}\`)`;
+      lines.push(`- ${ref} (Round ${sample.round}): ${sample.summary}`);
     }
     lines.push("");
   }
@@ -305,7 +347,7 @@ export function renderAuditSvg(report: AuditReport, options: AuditSvgOptions = {
         : "healthy";
 
   const breakdownRows = [
-    { label: "Round 2+ new threads", pct: report.scopeCreepPct, color: palette.amber },
+    { label: "Opened after Round 1", pct: report.postRoundOnePct, color: palette.amber },
     { label: "Non-blocking / nits", pct: report.nonBlockingPct, color: palette.barPrimary },
     { label: "4+ reply threads", pct: report.pingPongThreadPct, color: palette.red },
     { label: "AI bot threads", pct: report.aiBotThreadPct, color: palette.barMuted },
@@ -381,8 +423,8 @@ export function renderAuditSvg(report: AuditReport, options: AuditSvgOptions = {
       <text x="408" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.totalThreads} review threads</text>
 
       <rect x="591" y="0" width="185" height="78" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
-      <text x="605" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ROUND 2+</text>
-      <text x="605" y="50" fill="${palette.amber}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.scopeCreepPct}%</text>
+      <text x="605" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">POST-R1 THREADS</text>
+      <text x="605" y="50" fill="${palette.amber}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.postRoundOnePct}%</text>
       <text x="605" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">opened after Round 1</text>
     </g>
 

@@ -21,6 +21,11 @@ interface GraphQlResponse<T> {
   errors?: Array<{ message: string; type?: string }>;
 }
 
+interface PageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
 const PR_SNAPSHOT_QUERY = `
 query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
@@ -49,25 +54,30 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
           }
         }
       }
-      commits(last: 100) {
+      commits(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           commit {
             oid
             committedDate
+            pushedDate
             author { user { login } }
           }
         }
       }
       reviews(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           state
           submittedAt
           body
+          commit { oid }
           author { __typename login }
         }
       }
       reviewThreads(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           path
@@ -76,25 +86,152 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
           isResolved
           isOutdated
           comments(first: 50) {
+            pageInfo { hasNextPage endCursor }
             nodes {
               id
               databaseId
               body
               createdAt
               url
+              authorAssociation
               author { __typename login }
               pullRequestReview { state }
             }
           }
         }
       }
-      comments(last: 100) {
+      comments(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           databaseId
           body
           createdAt
           url
+          authorAssociation
+          author { __typename login }
+        }
+      }
+      timelineItems(first: 100, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+        nodes {
+          ... on HeadRefForcePushedEvent {
+            createdAt
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const PR_COMMITS_PAGE_QUERY = `
+query PrTruceCommitsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      commits(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          commit {
+            oid
+            committedDate
+            pushedDate
+            author { user { login } }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const PR_REVIEWS_PAGE_QUERY = `
+query PrTruceReviewsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          state
+          submittedAt
+          body
+          commit { oid }
+          author { __typename login }
+        }
+      }
+    }
+  }
+}
+`;
+
+const PR_THREADS_PAGE_QUERY = `
+query PrTruceThreadsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          path
+          line
+          originalLine
+          isResolved
+          isOutdated
+          comments(first: 50) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              databaseId
+              body
+              createdAt
+              url
+              authorAssociation
+              author { __typename login }
+              pullRequestReview { state }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const THREAD_COMMENTS_PAGE_QUERY = `
+query PrTruceThreadCommentsPage($threadId: ID!, $after: String!) {
+  node(id: $threadId) {
+    ... on PullRequestReviewThread {
+      comments(first: 50, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          databaseId
+          body
+          createdAt
+          url
+          authorAssociation
+          author { __typename login }
+          pullRequestReview { state }
+        }
+      }
+    }
+  }
+}
+`;
+
+const PR_ISSUE_COMMENTS_PAGE_QUERY = `
+query PrTruceIssueCommentsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      comments(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          databaseId
+          body
+          createdAt
+          url
+          authorAssociation
           author { __typename login }
         }
       }
@@ -125,6 +262,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
             commit {
               oid
               committedDate
+              pushedDate
               author { user { login } }
             }
           }
@@ -135,6 +273,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
             state
             submittedAt
             body
+            commit { oid }
             author { __typename login }
           }
         }
@@ -152,6 +291,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
                 body
                 createdAt
                 url
+                authorAssociation
                 author { __typename login }
                 pullRequestReview { state }
               }
@@ -164,6 +304,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
             body
             createdAt
             url
+            authorAssociation
             author { __typename login }
           }
         }
@@ -182,10 +323,35 @@ mutation ResolveThread($threadId: ID!) {
 `;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+function mapThreadComment(cm: any, fallbackDate: string): ThreadComment {
+  return {
+    id: cm.databaseId ? String(cm.databaseId) : cm.id,
+    authorLogin: cm.author?.login ?? "ghost",
+    authorIsBot: cm.author?.__typename === "Bot",
+    authorAssociation: typeof cm.authorAssociation === "string" ? cm.authorAssociation : undefined,
+    body: cm.body ?? "",
+    createdAt: cm.createdAt ?? fallbackDate,
+    url: cm.url,
+    reviewState: cm.pullRequestReview?.state as ReviewState | undefined,
+  };
+}
+
+function mapReviewThread(t: any, fallbackDate: string): ReviewThread {
+  return {
+    id: t.id,
+    path: t.path ?? "(unknown)",
+    line: t.line ?? t.originalLine ?? null,
+    isResolved: Boolean(t.isResolved),
+    isOutdated: Boolean(t.isOutdated),
+    comments: (t.comments?.nodes ?? []).map((cm: any) => mapThreadComment(cm, fallbackDate)),
+  };
+}
+
 function mapGraphQlPr(owner: string, repo: string, node: any): PullRequestSnapshot {
   const commits: CommitSnapshot[] = (node.commits?.nodes ?? []).map((c: any) => ({
     sha: c.commit?.oid ?? "",
     committedAt: c.commit?.committedDate ?? node.createdAt,
+    pushedAt: c.commit?.pushedDate ?? undefined,
     authorLogin: c.commit?.author?.user?.login ?? undefined,
   }));
 
@@ -196,33 +362,26 @@ function mapGraphQlPr(owner: string, repo: string, node: any): PullRequestSnapsh
     state: (r.state ?? "COMMENTED") as ReviewState,
     submittedAt: r.submittedAt ?? node.createdAt,
     body: r.body ?? "",
+    commitOid: r.commit?.oid ?? undefined,
   }));
 
-  const threads: ReviewThread[] = (node.reviewThreads?.nodes ?? []).map((t: any) => ({
-    id: t.id,
-    path: t.path ?? "(unknown)",
-    line: t.line ?? t.originalLine ?? null,
-    isResolved: Boolean(t.isResolved),
-    isOutdated: Boolean(t.isOutdated),
-    comments: (t.comments?.nodes ?? []).map((cm: any): ThreadComment => ({
-      id: cm.databaseId ? String(cm.databaseId) : cm.id,
-      authorLogin: cm.author?.login ?? "ghost",
-      authorIsBot: cm.author?.__typename === "Bot",
-      body: cm.body ?? "",
-      createdAt: cm.createdAt ?? node.createdAt,
-      url: cm.url,
-      reviewState: cm.pullRequestReview?.state as ReviewState | undefined,
-    })),
-  }));
+  const threads: ReviewThread[] = (node.reviewThreads?.nodes ?? []).map((t: any) =>
+    mapReviewThread(t, node.createdAt),
+  );
 
   const issueComments: IssueComment[] = (node.comments?.nodes ?? []).map((cm: any) => ({
     id: cm.databaseId ? String(cm.databaseId) : cm.id,
     authorLogin: cm.author?.login ?? "ghost",
     authorIsBot: cm.author?.__typename === "Bot",
+    authorAssociation: typeof cm.authorAssociation === "string" ? cm.authorAssociation : undefined,
     body: cm.body ?? "",
     createdAt: cm.createdAt ?? node.createdAt,
     url: cm.url,
   }));
+
+  const pushEvents: string[] = (node.timelineItems?.nodes ?? [])
+    .map((item: any) => item?.createdAt)
+    .filter((v: unknown): v is string => typeof v === "string" && v.length > 0);
 
   const requestedReviewers: string[] = (node.reviewRequests?.nodes ?? [])
     .map((rr: any) => rr.requestedReviewer?.login ?? rr.requestedReviewer?.slug)
@@ -252,6 +411,7 @@ function mapGraphQlPr(owner: string, repo: string, node: any): PullRequestSnapsh
     reviews,
     threads,
     issueComments,
+    pushEvents: pushEvents.length > 0 ? pushEvents : undefined,
   };
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -275,7 +435,7 @@ export class GitHubClient {
     const h: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
-      "User-Agent": "pr-truce/0.1.0",
+      "User-Agent": "pr-truce/0.2.0",
       "X-GitHub-Api-Version": "2022-11-28",
     };
     if (this.token) {
@@ -327,21 +487,218 @@ export class GitHubClient {
     return (await res.json()) as T;
   }
 
+  async fetchFileContent(
+    owner: string,
+    repo: string,
+    filePath: string,
+    ref?: string,
+  ): Promise<string | null> {
+    const cleanPath = filePath.replace(/^\/+/, "");
+    const encodedPath = cleanPath
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    const query = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+    const res = await fetch(`${this.apiUrl}/repos/${owner}/${repo}/contents/${encodedPath}${query}`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(
+        `GitHub REST GET /repos/${owner}/${repo}/contents/${encodedPath} failed (${res.status}): ${text.slice(0, 300)}`,
+      );
+    }
+
+    const json = (await res.json()) as { content?: string; encoding?: string; type?: string };
+    if (json.type && json.type !== "file") return null;
+    if (typeof json.content !== "string") return null;
+    if (json.encoding === "base64") {
+      return Buffer.from(json.content.replace(/\n/g, ""), "base64").toString("utf8");
+    }
+    return json.content;
+  }
+
+  /* eslint-disable @typescript-eslint/no-explicit-any */
   async fetchPullRequestSnapshot(
     owner: string,
     repo: string,
     prNumber: number,
   ): Promise<PullRequestSnapshot> {
     const data = await this.graphql<{
-      repository?: { pullRequest?: unknown };
+      repository?: { pullRequest?: any };
     }>(PR_SNAPSHOT_QUERY, { owner, repo, number: prNumber });
 
-    const pr = data.repository?.pullRequest;
-    if (!pr) {
+    const prNode = data.repository?.pullRequest;
+    if (!prNode) {
       throw new Error(`Pull request #${prNumber} not found in ${owner}/${repo}`);
     }
-    return mapGraphQlPr(owner, repo, pr);
+
+    const snapshot = mapGraphQlPr(owner, repo, prNode);
+    const truncatedSections = new Set<string>();
+    const MAX_PR_PAGES = 10;
+    const MAX_THREAD_COMMENT_PAGES = 5;
+
+    // 1. Paginate commits
+    let commitsPage: PageInfo | undefined = prNode.commits?.pageInfo;
+    for (let p = 0; p < MAX_PR_PAGES && commitsPage?.hasNextPage && commitsPage.endCursor; p += 1) {
+      try {
+        const res = await this.graphql<{
+          repository?: { pullRequest?: { commits?: { pageInfo: PageInfo; nodes: any[] } } };
+        }>(PR_COMMITS_PAGE_QUERY, { owner, repo, number: prNumber, after: commitsPage.endCursor });
+        const conn = res.repository?.pullRequest?.commits;
+        if (!conn) break;
+        for (const c of conn.nodes ?? []) {
+          snapshot.commits.push({
+            sha: c.commit?.oid ?? "",
+            committedAt: c.commit?.committedDate ?? snapshot.createdAt,
+            pushedAt: c.commit?.pushedDate ?? undefined,
+            authorLogin: c.commit?.author?.user?.login ?? undefined,
+          });
+        }
+        commitsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("commits");
+        commitsPage = undefined;
+        break;
+      }
+    }
+    if (commitsPage?.hasNextPage) truncatedSections.add("commits");
+
+    // 2. Paginate reviews
+    let reviewsPage: PageInfo | undefined = prNode.reviews?.pageInfo;
+    for (let p = 0; p < MAX_PR_PAGES && reviewsPage?.hasNextPage && reviewsPage.endCursor; p += 1) {
+      try {
+        const res = await this.graphql<{
+          repository?: { pullRequest?: { reviews?: { pageInfo: PageInfo; nodes: any[] } } };
+        }>(PR_REVIEWS_PAGE_QUERY, { owner, repo, number: prNumber, after: reviewsPage.endCursor });
+        const conn = res.repository?.pullRequest?.reviews;
+        if (!conn) break;
+        for (const r of conn.nodes ?? []) {
+          snapshot.reviews.push({
+            id: r.id,
+            authorLogin: r.author?.login ?? "ghost",
+            authorIsBot: r.author?.__typename === "Bot",
+            state: (r.state ?? "COMMENTED") as ReviewState,
+            submittedAt: r.submittedAt ?? snapshot.createdAt,
+            body: r.body ?? "",
+            commitOid: r.commit?.oid ?? undefined,
+          });
+        }
+        reviewsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("reviews");
+        reviewsPage = undefined;
+        break;
+      }
+    }
+    if (reviewsPage?.hasNextPage) truncatedSections.add("reviews");
+
+    // 3. Collect initial thread comment pageInfos & paginate reviewThreads
+    const threadCommentPages = new Map<string, PageInfo>();
+    for (const rawThread of prNode.reviewThreads?.nodes ?? []) {
+      if (rawThread?.id && rawThread.comments?.pageInfo?.hasNextPage) {
+        threadCommentPages.set(rawThread.id, rawThread.comments.pageInfo);
+      }
+    }
+
+    let threadsPage: PageInfo | undefined = prNode.reviewThreads?.pageInfo;
+    for (let p = 0; p < MAX_PR_PAGES && threadsPage?.hasNextPage && threadsPage.endCursor; p += 1) {
+      try {
+        const res = await this.graphql<{
+          repository?: { pullRequest?: { reviewThreads?: { pageInfo: PageInfo; nodes: any[] } } };
+        }>(PR_THREADS_PAGE_QUERY, { owner, repo, number: prNumber, after: threadsPage.endCursor });
+        const conn = res.repository?.pullRequest?.reviewThreads;
+        if (!conn) break;
+        for (const rawThread of conn.nodes ?? []) {
+          snapshot.threads.push(mapReviewThread(rawThread, snapshot.createdAt));
+          if (rawThread?.id && rawThread.comments?.pageInfo?.hasNextPage) {
+            threadCommentPages.set(rawThread.id, rawThread.comments.pageInfo);
+          }
+        }
+        threadsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("reviewThreads");
+        threadsPage = undefined;
+        break;
+      }
+    }
+    if (threadsPage?.hasNextPage) truncatedSections.add("reviewThreads");
+
+    // 4. Paginate nested comments for any review thread with > 50 replies
+    for (const thread of snapshot.threads) {
+      let cPage = threadCommentPages.get(thread.id);
+      for (let p = 0; p < MAX_THREAD_COMMENT_PAGES && cPage?.hasNextPage && cPage.endCursor; p += 1) {
+        try {
+          const res = await this.graphql<{
+            node?: { comments?: { pageInfo: PageInfo; nodes: any[] } };
+          }>(THREAD_COMMENTS_PAGE_QUERY, { threadId: thread.id, after: cPage.endCursor });
+          const conn = res.node?.comments;
+          if (!conn) break;
+          for (const cm of conn.nodes ?? []) {
+            thread.comments.push(mapThreadComment(cm, snapshot.createdAt));
+          }
+          cPage = conn.pageInfo;
+        } catch {
+          truncatedSections.add("threadComments");
+          cPage = undefined;
+          break;
+        }
+      }
+      if (cPage?.hasNextPage) truncatedSections.add("threadComments");
+    }
+
+    // 5. Paginate issueComments
+    let issueCommentsPage: PageInfo | undefined = prNode.comments?.pageInfo;
+    for (
+      let p = 0;
+      p < MAX_PR_PAGES && issueCommentsPage?.hasNextPage && issueCommentsPage.endCursor;
+      p += 1
+    ) {
+      try {
+        const res = await this.graphql<{
+          repository?: { pullRequest?: { comments?: { pageInfo: PageInfo; nodes: any[] } } };
+        }>(PR_ISSUE_COMMENTS_PAGE_QUERY, {
+          owner,
+          repo,
+          number: prNumber,
+          after: issueCommentsPage.endCursor,
+        });
+        const conn = res.repository?.pullRequest?.comments;
+        if (!conn) break;
+        for (const cm of conn.nodes ?? []) {
+          snapshot.issueComments.push({
+            id: cm.databaseId ? String(cm.databaseId) : cm.id,
+            authorLogin: cm.author?.login ?? "ghost",
+            authorIsBot: cm.author?.__typename === "Bot",
+            authorAssociation:
+              typeof cm.authorAssociation === "string" ? cm.authorAssociation : undefined,
+            body: cm.body ?? "",
+            createdAt: cm.createdAt ?? snapshot.createdAt,
+            url: cm.url,
+          });
+        }
+        issueCommentsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("issueComments");
+        issueCommentsPage = undefined;
+        break;
+      }
+    }
+    if (issueCommentsPage?.hasNextPage) truncatedSections.add("issueComments");
+
+    const sections = Array.from(truncatedSections);
+    snapshot.fetchedAt = new Date().toISOString();
+    snapshot.completeness = {
+      complete: sections.length === 0,
+      truncatedSections: sections,
+    };
+
+    return snapshot;
   }
+  /* eslint-enable @typescript-eslint/no-explicit-any */
 
   async fetchRecentPullRequests(
     owner: string,
@@ -486,17 +843,24 @@ export class GitHubClient {
     body: string,
     marker: string,
   ): Promise<{ id: number; updated: boolean }> {
-    const comments = await this.rest<Array<{ id: number; body?: string }>>(
-      "GET",
-      `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100`,
-    );
+    const MAX_COMMENT_PAGES = 15;
+    for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
+      const comments = await this.rest<Array<{ id: number; body?: string }>>(
+        "GET",
+        `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`,
+      );
 
-    const existing = comments.find((c) => c.body?.includes(marker));
-    if (existing) {
-      await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
-        body,
-      });
-      return { id: existing.id, updated: true };
+      const existing = comments.find((c) => c.body?.includes(marker));
+      if (existing) {
+        await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
+          body,
+        });
+        return { id: existing.id, updated: true };
+      }
+
+      if (comments.length < 100) {
+        break;
+      }
     }
 
     const created = await this.rest<{ id: number }>(

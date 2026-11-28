@@ -5,13 +5,21 @@ export type ReviewState =
   | "DISMISSED"
   | "PENDING";
 
-export type Severity = "blocking" | "non_blocking";
+export type ActionMode = "summary" | "gate";
+
+export type Severity = "blocking" | "needs_triage" | "non_blocking";
 
 export type WaitingOn = "author" | "reviewer" | "ready" | "draft";
+
+export interface SnapshotCompleteness {
+  complete: boolean;
+  truncatedSections: string[];
+}
 
 export interface CommitSnapshot {
   sha: string;
   committedAt: string; // ISO-8601
+  pushedAt?: string; // ISO-8601
   authorLogin?: string;
   changedFiles?: string[];
 }
@@ -23,12 +31,14 @@ export interface ReviewSnapshot {
   state: ReviewState;
   submittedAt: string; // ISO-8601
   body: string;
+  commitOid?: string;
 }
 
 export interface ThreadComment {
   id: string;
   authorLogin: string;
   authorIsBot: boolean;
+  authorAssociation?: string;
   body: string;
   createdAt: string; // ISO-8601
   url?: string;
@@ -48,6 +58,7 @@ export interface IssueComment {
   id: string;
   authorLogin: string;
   authorIsBot: boolean;
+  authorAssociation?: string;
   body: string;
   createdAt: string; // ISO-8601
   url?: string;
@@ -77,10 +88,13 @@ export interface PullRequestSnapshot {
   reviews: ReviewSnapshot[];
   threads: ReviewThread[];
   issueComments: IssueComment[];
+  pushEvents?: string[]; // ISO-8601 timestamps from HeadRefForcePushedEvent
+  fetchedAt?: string;
+  completeness?: SnapshotCompleteness;
 }
 
 export interface ClassificationConfig {
-  unlabeled_mode: "review_state" | "blocking" | "non_blocking";
+  unlabeled_mode: "triage" | "review_state" | "blocking" | "non_blocking";
   blocking_prefixes: string[];
   non_blocking_prefixes: string[];
 }
@@ -96,9 +110,11 @@ export interface DeferConfig {
   enabled: boolean;
   issue_labels: string[];
   resolve_thread: boolean;
+  allowed_authors: "reviewer_or_maintainer" | "maintainer" | "anyone";
 }
 
 export interface CircuitBreakerConfig {
+  enabled: boolean;
   label: string;
   escalate_to: string[];
 }
@@ -115,6 +131,7 @@ export interface DashboardConfig {
 export type DistillTarget = "review-md" | "claude-md" | "cursor-rules";
 
 export interface TruceConfig {
+  mode: ActionMode;
   max_rounds: number;
   max_thread_replies: number;
   lock_contract_round: number;
@@ -135,6 +152,10 @@ export interface ClassifiedThread {
   isBotOrigin: boolean;
   suppressedByAiCap: boolean;
   isDeferred: boolean;
+  deferredIssueNumber?: number;
+  deferredIssueUrl?: string;
+  deferPending?: boolean;
+  isPostRoundOne: boolean;
   isLockedContractItem: boolean;
   isScopeCreep: boolean;
   isPingPongThread: boolean;
@@ -154,6 +175,7 @@ export interface RoundMilestone {
 export interface AttentionState {
   waitingOn: WaitingOn;
   actors: string[];
+  nextActors?: string[];
   reason: string;
 }
 
@@ -179,12 +201,18 @@ export interface ConvergenceState {
   authorLogin: string;
   currentRound: number;
   maxRounds: number;
+  checkedAt: string;
+  completeness: SnapshotCompleteness;
   milestones: RoundMilestone[];
   attention: AttentionState;
   classifiedThreads: ClassifiedThread[];
   unresolvedBlocking: ClassifiedThread[];
+  unresolvedNeedsTriage: ClassifiedThread[];
   resolvedBlocking: ClassifiedThread[];
+  resolvedThreads: ClassifiedThread[];
   unresolvedNonBlocking: ClassifiedThread[];
+  deferredThreads: ClassifiedThread[];
+  postRoundOneThreads: ClassifiedThread[];
   lockedContractItems: ClassifiedThread[];
   scopeCreepThreads: ClassifiedThread[];
   pingPongThreads: ClassifiedThread[];
@@ -203,10 +231,19 @@ export interface PrAuditSummary {
   daysOpen: number;
   totalThreads: number;
   totalComments: number;
+  postRoundOneThreads: number;
   scopeCreepThreads: number;
   nonBlockingThreads: number;
   pingPongThreads: number;
   aiBotThreads: number;
+}
+
+export interface SamplePostRoundOneThread {
+  prNumber: number;
+  path: string;
+  summary: string;
+  url?: string;
+  round: number;
 }
 
 export interface AuditReport {
@@ -222,10 +259,12 @@ export interface AuditReport {
   pingPongRatePct: number;
   averageDaysOpen: number;
   totalThreads: number;
+  postRoundOnePct: number;
   scopeCreepPct: number;
   nonBlockingPct: number;
   pingPongThreadPct: number;
   aiBotThreadPct: number;
+  samplePostRoundOneThreads: SamplePostRoundOneThread[];
   worstOffenders: PrAuditSummary[];
   allPrs: PrAuditSummary[];
 }

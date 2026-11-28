@@ -1,6 +1,6 @@
 {
   "name": "pr-truce",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "End 12-round PR ping-pong. A zero-server PR convergence engine, GitHub Action referee, and repo ping-pong audit CLI.",
   "keywords": [
     "github-action",

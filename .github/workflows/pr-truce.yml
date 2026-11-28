@@ -13,8 +13,8 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
-  checks: write
+  # issues: write   # Uncomment to enable /defer issue creation
+  # checks: write   # Uncomment when switching mode to 'gate'
 
 concurrency:
   group: pr-truce-${{ github.event.pull_request.number || github.event.issue.number }}

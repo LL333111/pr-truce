@@ -49,7 +49,7 @@ Longest Review Loops (Top 3)
 
 You can also export Markdown (`--format markdown`) or a static SVG card (`--format svg --out audit.svg`), or run an offline demo with `npx pr-truce demo`.
 
-### 2. Add the GitHub Action
+### 2. Add the GitHub Action (summary-only first, 10-minute setup)
 
 Run inside your repository root to generate `.github/workflows/pr-truce.yml` and `.github/pr-truce.yml`:
 
@@ -57,7 +57,13 @@ Run inside your repository root to generate `.github/workflows/pr-truce.yml` and
 npx pr-truce init
 ```
 
-Then in **Settings → Branches → Branch protection rules**, require the **`PR Truce Gate`** status check instead of GitHub's all-or-nothing *"Require conversation resolution before merging"*.
+By default, `pr-truce` starts in **`mode: summary`** with minimal permissions (`contents: read` and `pull-requests: write`): it only maintains a single sticky review summary comment and does **not** add labels or block merges.
+
+Commit and push the generated files, then comment `/truce` on any open PR to see your first summary right away.
+
+When your team is ready to expand:
+- **Enable `/defer` issue creation**: uncomment `issues: write` in `.github/workflows/pr-truce.yml` (or run `npx pr-truce init --defer`).
+- **Enforce the merge check**: set `mode: gate` in `.github/pr-truce.yml`, uncomment `checks: write` (or run `npx pr-truce init --mode gate`), and require **`PR Truce Gate`** in **Settings → Branches → Branch protection rules**.
 
 <details>
 <summary>Or add <code>.github/workflows/pr-truce.yml</code> manually</summary>
@@ -78,8 +84,8 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
-  checks: write
+  # issues: write   # Uncomment to enable /defer issue creation
+  # checks: write   # Uncomment when switching mode to 'gate'
 
 concurrency:
   group: pr-truce-${{ github.event.pull_request.number || github.event.issue.number }}
@@ -91,7 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: LL333111/pr-truce@v0.1.0
+      - uses: LL333111/pr-truce@v0.2.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -100,27 +106,27 @@ jobs:
 
 ## How it works
 
-On every PR update or review comment, `pr-truce` evaluates the full PR timeline (see [docs/CONVERGENCE_MODEL.md](./docs/CONVERGENCE_MODEL.md)) and updates a single sticky comment plus the `PR Truce Gate` check run:
+On every PR update or review comment, `pr-truce` evaluates the full PR timeline (see [docs/CONVERGENCE_MODEL.md](./docs/CONVERGENCE_MODEL.md)) and updates a single sticky summary comment (plus `PR Truce Gate` when `mode: gate` is enabled):
 
-- **Blocking-only gate:** Classifies comments using Conventional Comments (`blocking:`, `issue:`, `bug:`, `security:`, `[P0]`/`[P1]` vs. `nit:`, `suggestion:`, `question:`, `[P2]`/`[P3]`) and review state (`CHANGES_REQUESTED` vs. `COMMENTED`). The gate passes as soon as unresolved blocking items hit zero, even if nit threads stay open.
-- **Round-1 contract and scope creep warning:** Locks Round 1 blocking items into a checklist and flags new Round 2+ comments opened on files untouched since Round 1.
-- **One-reply `/defer`:** Replying `/defer` on a thread creates a linked follow-up GitHub Issue (with file path, line number, and permalink) and removes the thread from the blocking gate.
-- **3-round circuit breaker:** Past `max_rounds` (default `3`) or 4+ replies on one thread, applies the `needs-sync` label and prompts both sides to switch to a 5-minute call or push a direct commit.
+- **Three-tier honest classification:** Separates explicit **Must fix** items (`blocking:`, `bug:`, `security:`, `[P0]`/`[P1]`, `CHANGES_REQUESTED`, AI critical issues) from **Needs confirmation** (unlabeled human `COMMENTED` threads so real bugs are never silently hidden) and collapsible **Non-blocking / nits** (`nit:`, `suggestion:`, AI nits).
+- **Verified `/defer`:** When an authorized reviewer or maintainer replies `/defer` on a thread, `pr-truce` creates a linked follow-up GitHub Issue and marks the thread deferred only after the Issue is created. Retrying `/defer` is idempotent and never creates duplicate issues.
 - **AI bot noise cap:** Downgrades stylistic nits and caps new non-critical comments from known AI reviewers (CodeRabbit, Cursor Bugbot, Copilot, Codex, Claude, Greptile, Qodo) after Round 2.
+- **Optional 3-round circuit breaker:** Disabled by default for low-friction onboarding; set `circuit_breaker.enabled: true` to flag PRs exceeding `max_rounds` (default `3`) or 4+ replies on one thread.
+- **Freshness & completeness:** Displays the last-checked UTC timestamp, whether API pagination was complete, and a `/truce` refresh hint (GitHub Actions does not run on standalone "Resolve conversation" clicks without a new commit or comment).
 
 What the sticky PR comment looks like:
 
 ```markdown
 ### PR Truce · Round 1/3 · 1 blocking left
 
-**Waiting on author:** `@alice` — _1 unresolved blocking item(s)_
-**Gate (`PR Truce Gate`):** 1 blocking item(s) left · Round 1
+**Next:** Waiting on author (`@alice`) — _1 must-fix item(s) waiting on author; then `@bob` re-reviews_
 
-#### Round 1 contract (1/2)
-- [x] `blocking` Guard empty webhook secret — `src/webhooks/retry.ts:19`
+#### Must fix (1)
 - [ ] `blocking` Split retry worker to async queue — `src/webhooks/retry.ts:48`
 
-> Non-blocking / nits (2) — ignored by gate
+> Non-blocking / nits (2)
+
+_Last checked: 2026-11-28 14:56 UTC · Data: complete · Comment `/truce` to refresh (resolving a thread alone does not re-trigger GitHub Actions)._
 ```
 
 You can test all state transitions locally by opening [`docs/index.html`](./docs/index.html) or visiting the [interactive playground](https://ll333111.github.io/pr-truce/).
@@ -153,12 +159,13 @@ npx pr-truce distill owner/repo --target cursor-rules --out .cursor/rules/pr-tru
 <summary>Default <code>.github/pr-truce.yml</code></summary>
 
 ```yaml
+mode: summary
 max_rounds: 3
 max_thread_replies: 4
 lock_contract_round: 1
 
 classification:
-  unlabeled_mode: review_state   # review_state | blocking | non_blocking
+  unlabeled_mode: triage         # triage | review_state | blocking | non_blocking
   blocking_prefixes: [blocking, blocker, issue, bug, security, important, critical, must, p0, p1]
   non_blocking_prefixes: [nit, nitpick, suggestion, thought, praise, question, chore, optional, fyi, minor, p2, p3]
 
@@ -169,10 +176,12 @@ ai_bot_policy:
 
 defer:
   enabled: true
+  allowed_authors: reviewer_or_maintainer
   issue_labels: ["pr-truce:deferred", "follow-up"]
   resolve_thread: true
 
 circuit_breaker:
+  enabled: false
   label: "needs-sync"
   escalate_to: []
 
@@ -190,8 +199,9 @@ dashboard:
 
 - Runs strictly inside your GitHub Actions runner or local shell. Code and review comments never leave GitHub.
 - No external backend, no telemetry, no mandatory LLM keys.
-- Required workflow permissions: `contents: read` (read config), `pull-requests: write` (update sticky comment and `needs-sync` label), `issues: write` (`/defer` follow-up issues), `checks: write` (`PR Truce Gate` check run).
-- Note on thread auto-resolve: GitHub's default `GITHUB_TOKEN` cannot call GraphQL `resolveReviewThread`. With `GITHUB_TOKEN`, `/defer` still creates the issue, posts the link, and turns `PR Truce Gate` green; pass a fine-grained PAT or GitHub App token only if you also want threads collapsed automatically.
+- **Base-branch config & command authorization:** The Action reads `.github/pr-truce.yml` from the PR's base branch via the GitHub API (ignoring unmerged PR modifications). `/defer`, `/blocking`, `/non-blocking`, and `/sync-resolved` enforce participant/maintainer authorization, and `/defer` requires a bot-posted issue receipt before clearing a thread. Note that GitHub allows PR authors to resolve review conversations natively, so `PR Truce Gate` is a review-convergence workflow signal rather than a cryptographic security boundary — keep GitHub's **"Require a pull request before merging / Require approvals"** enabled in branch protection.
+- **Minimal permissions & fork PRs:** Default `mode: summary` only needs `contents: read` and `pull-requests: write`. Add `issues: write` for `/defer`, and `checks: write` for `mode: gate`. Note that GitHub gives `pull_request` workflows from public forks a read-only `GITHUB_TOKEN`: `pr-truce` degrades gracefully with a warning rather than crashing, and full sticky comments/checks/defer apply to same-repo branch PRs.
+- **Thread auto-resolve note:** GitHub's default `GITHUB_TOKEN` cannot call GraphQL `resolveReviewThread`. With `GITHUB_TOKEN`, `/defer` still creates the issue, posts the link, and turns `PR Truce Gate` green; pass a fine-grained PAT or GitHub App token only if you also want threads collapsed automatically.
 
 ## Tradeoffs
 

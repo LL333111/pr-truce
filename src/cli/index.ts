@@ -7,6 +7,7 @@ import {
   evaluateConvergence,
   generateAuditReport,
   mergeConfig,
+  parseConfigYaml,
   renderAuditMarkdown,
   renderAuditSvg,
   renderAuditTerminal,
@@ -15,9 +16,18 @@ import {
   renderReviewMarkdown,
   renderWorkflowTemplate,
 } from "../core/index.js";
-import type { DistillTarget } from "../core/index.js";
+import type { ActionMode, DistillTarget } from "../core/index.js";
 import { GitHubClient } from "../github/client.js";
 import { buildDemoPullRequests } from "./demo-data.js";
+
+function writeOutFile(outFile: string, content: string, force: boolean): void {
+  const absPath = resolve(outFile);
+  if (existsSync(absPath) && !force) {
+    throw new Error(`Refusing to overwrite existing file '${outFile}'. Pass --force to overwrite.`);
+  }
+  mkdirSync(dirname(absPath), { recursive: true });
+  writeFileSync(absPath, content, "utf8");
+}
 
 function printHelp(): void {
   console.log(`
@@ -31,10 +41,11 @@ Usage:
 
 Audit Options:
   --limit <n>          Number of recent PRs to analyze (default: 30)
-  --max-rounds <n>     Ping-pong threshold in rounds (default: 3)
+  --max-rounds <n>     Ping-pong threshold in rounds (default: repo config or 3)
   --format <type>      Output format: terminal | markdown | svg | json (default: terminal)
   --theme <mode>       SVG card theme: dark | light (default: dark)
   --out <file>         Save report to a file
+  --force              Overwrite existing output file
   --no-color           Disable ANSI colors in terminal output
 
 Distill Options:
@@ -42,18 +53,23 @@ Distill Options:
   --min-occurrences <n> Minimum times a pattern must appear (default: 2)
   --target <format>    Target format: review-md | claude-md | cursor-rules (default: review-md)
   --include-bots       Include AI/bot comments when distilling rules
+  --include-external   Include comments from non-member/external commenters
   --out <file>         Write generated rules file to disk
+  --force              Overwrite existing output file
 
 Init Options:
   --dir <path>         Target repository directory (default: current directory)
+  --mode <mode>        Action mode: summary | gate (default: summary)
+  --defer              Also grant issues:write in workflow for /defer issue creation
   --max-rounds <n>     Circuit breaker threshold in rounds (default: 3)
-  --ref <tag>          GitHub Action version tag (default: v0.1.0)
+  --ref <tag>          GitHub Action version tag (default: v0.2.0)
   --force              Overwrite existing workflow/config files
 
 Demo Options:
   --format <type>      terminal | svg (default: terminal)
   --theme <mode>       dark | light (for --format svg)
   --out <file>         Save demo SVG output to a file
+  --force              Overwrite existing output file
   --no-color           Disable ANSI colors in terminal output
 
 Auth:
@@ -130,11 +146,14 @@ function parseRepoSlug(slug?: string): { owner: string; repo: string } {
 async function runAudit(target: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
   const { owner, repo } = parseRepoSlug(target);
   const limit = Number.parseInt(String(flags.limit ?? "30"), 10) || 30;
-  const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
+  const maxRoundsFlag = flags["max-rounds"];
+  const explicitMaxRounds =
+    typeof maxRoundsFlag === "string" ? Number.parseInt(maxRoundsFlag, 10) : undefined;
   const format = String(flags.format ?? "terminal").toLowerCase();
   const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const outFile = typeof flags.out === "string" ? flags.out : undefined;
+  const force = flags.force === true;
 
   const token = resolveToken();
   if (!token) {
@@ -146,8 +165,15 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   const client = new GitHubClient({ token });
   console.error(`Auditing up to ${limit} recent PRs in ${owner}/${repo}...`);
 
-  const prs = await client.fetchRecentPullRequests(owner, repo, limit);
-  const config = mergeConfig({ max_rounds: maxRounds });
+  const [prs, repoConfigRaw] = await Promise.all([
+    client.fetchRecentPullRequests(owner, repo, limit),
+    client.fetchFileContent(owner, repo, ".github/pr-truce.yml").catch(() => null),
+  ]);
+
+  let config = repoConfigRaw ? parseConfigYaml(repoConfigRaw) : mergeConfig();
+  if (explicitMaxRounds && Number.isFinite(explicitMaxRounds) && explicitMaxRounds >= 1) {
+    config = { ...config, max_rounds: explicitMaxRounds };
+  }
   const report = generateAuditReport(`${owner}/${repo}`, prs, config);
 
   let output: string;
@@ -162,8 +188,7 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   }
 
   if (outFile) {
-    mkdirSync(dirname(resolve(outFile)), { recursive: true });
-    writeFileSync(outFile, output, "utf8");
+    writeOutFile(outFile, output, force);
     console.error(`Saved audit report to ${outFile}`);
   } else {
     console.log(output);
@@ -184,20 +209,25 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
   const limit = Number.parseInt(String(flags.limit ?? "50"), 10) || 50;
   const minOccurrences = Number.parseInt(String(flags["min-occurrences"] ?? "2"), 10) || 2;
   const includeBots = flags["include-bots"] === true;
+  const trustedAuthorsOnly = flags["include-external"] !== true;
   const distillTarget = parseDistillTarget(flags.target);
   const outFile = typeof flags.out === "string" ? flags.out : undefined;
+  const force = flags.force === true;
 
   const token = resolveToken();
   const client = new GitHubClient({ token });
   console.error(`Scanning up to ${limit} recent PRs in ${owner}/${repo} for recurring review rules...`);
 
   const prs = await client.fetchRecentPullRequests(owner, repo, limit);
-  const report = distillRulesFromPrs(`${owner}/${repo}`, prs, { minOccurrences, includeBots });
+  const report = distillRulesFromPrs(`${owner}/${repo}`, prs, {
+    minOccurrences,
+    includeBots,
+    trustedAuthorsOnly,
+  });
   const markdown = renderReviewMarkdown(report, distillTarget);
 
   if (outFile) {
-    mkdirSync(dirname(resolve(outFile)), { recursive: true });
-    writeFileSync(outFile, markdown, "utf8");
+    writeOutFile(outFile, markdown, force);
     console.error(`Distilled ${report.rules.length} recurring rule(s) into ${outFile}`);
   } else {
     console.log(markdown);
@@ -207,17 +237,19 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
 function runInit(flags: Record<string, string | boolean>): void {
   const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
   const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
-  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.1.0";
+  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.2.0";
+  const mode: ActionMode = String(flags.mode ?? "summary").toLowerCase() === "gate" ? "gate" : "summary";
+  const enableDefer = flags.defer === true;
   const force = flags.force === true;
 
   const files = [
     {
       relPath: ".github/workflows/pr-truce.yml",
-      content: renderWorkflowTemplate({ actionRef, maxRounds }),
+      content: renderWorkflowTemplate({ actionRef, maxRounds, mode, enableDefer }),
     },
     {
       relPath: ".github/pr-truce.yml",
-      content: renderConfigTemplate({ actionRef, maxRounds }),
+      content: renderConfigTemplate({ actionRef, maxRounds, mode, enableDefer }),
     },
   ];
 
@@ -236,20 +268,28 @@ function runInit(flags: Record<string, string | boolean>): void {
 
   console.log("");
   if (written > 0) {
-    console.log("Initialized pr-truce. Next steps:");
+    console.log(`Initialized pr-truce (mode: ${mode}). Next steps:`);
   } else {
     console.log("pr-truce files already present. Next steps:");
   }
   console.log("  1. Commit and push .github/workflows/pr-truce.yml and .github/pr-truce.yml.");
-  console.log(
-    "  2. In GitHub Settings -> Branches -> Branch protection rules, require status check `PR Truce Gate`.",
-  );
+  console.log("  2. Comment `/truce` on any open PR to see your first review summary immediately.");
+  if (mode === "summary") {
+    console.log(
+      "  3. Optional later: uncomment `issues: write` for `/defer`, or set `mode: gate` + require `PR Truce Gate`.",
+    );
+  } else {
+    console.log(
+      "  3. In GitHub Settings -> Branches -> Branch protection rules, require status check `PR Truce Gate`.",
+    );
+  }
 }
 
 function runDemo(flags: Record<string, string | boolean>): void {
   const format = String(flags.format ?? "terminal").toLowerCase();
   const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const outFile = typeof flags.out === "string" ? flags.out : undefined;
+  const force = flags.force === true;
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const prs = buildDemoPullRequests();
   const config = DEFAULT_CONFIG;
@@ -258,8 +298,7 @@ function runDemo(flags: Record<string, string | boolean>): void {
   if (format === "svg") {
     const svg = renderAuditSvg(auditReport, { theme });
     if (outFile) {
-      mkdirSync(dirname(resolve(outFile)), { recursive: true });
-      writeFileSync(outFile, svg, "utf8");
+      writeOutFile(outFile, svg, force);
       console.error(`Saved demo audit SVG card to ${outFile}`);
     } else {
       console.log(svg);
@@ -270,11 +309,11 @@ function runDemo(flags: Record<string, string | boolean>): void {
   // 1. Audit Report
   console.log(renderAuditTerminal(auditReport, useColor));
 
-  // 2. Live Sticky PR Dashboard for PR #412 (the tripped circuit-breaker PR)
+  // 2. Live Sticky PR Dashboard for PR #412
   const pr412 = prs[0]!;
   const state = evaluateConvergence(pr412, config);
   console.log("─".repeat(72));
-  console.log("Sample PR Status Comment (PR #412 — Circuit breaker tripped)");
+  console.log("Sample PR Status Comment (PR #412 — Must-fix summary)");
   console.log("─".repeat(72));
   console.log(renderDashboard(state, config));
 

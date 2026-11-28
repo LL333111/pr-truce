@@ -49,7 +49,7 @@ Longest Review Loops (Top 3)
 
 也支持导出 Markdown（`--format markdown`）、静态 SVG 卡片（`--format svg --out audit.svg`），或直接运行离线示例 `npx pr-truce demo`。
 
-### 2. 接入 GitHub Action
+### 2. 接入 GitHub Action（默认仅摘要，10 分钟跑通）
 
 在仓库根目录执行，生成 `.github/workflows/pr-truce.yml` 和 `.github/pr-truce.yml`：
 
@@ -57,7 +57,13 @@ Longest Review Loops (Top 3)
 npx pr-truce init
 ```
 
-然后在 **Settings → Branches → Branch protection rules** 中勾选 **`PR Truce Gate`** 作为 Required status check，替代 GitHub 一刀切的 *"Require conversation resolution before merging"*。
+默认启用 **`mode: summary`**，只申请最小权限（`contents: read` 与 `pull-requests: write`）：仅更新 1 条置顶评审摘要，不会自动打标签或阻塞合入。
+
+提交并推送后，在任意打开的 PR 下评论 `/truce` 即可立即看到第一份摘要。
+
+团队用顺手后可按需开启进阶能力：
+- **启用 `/defer` 转 Issue**：在工作流中取消 `issues: write` 注释（或初始化时加 `--defer`）。
+- **启用强制合入门禁**：将 `.github/pr-truce.yml` 的 `mode` 设为 `gate`，取消 `checks: write` 注释（或加 `--mode gate`），并在 **Settings → Branches → Branch protection rules** 中勾选 **`PR Truce Gate`**。
 
 <details>
 <summary>或手动添加 <code>.github/workflows/pr-truce.yml</code></summary>
@@ -78,8 +84,8 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
-  checks: write
+  # issues: write   # 取消注释以启用 /defer 创建 Follow-up Issue
+  # checks: write   # 切换 mode 为 'gate' 时取消注释
 
 concurrency:
   group: pr-truce-${{ github.event.pull_request.number || github.event.issue.number }}
@@ -91,7 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: LL333111/pr-truce@v0.1.0
+      - uses: LL333111/pr-truce@v0.2.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -100,15 +106,13 @@ jobs:
 
 ## 工作原理
 
-每次 PR 更新或评论触发时，`pr-truce` 会按真实时间线重算状态（完整模型见 [docs/CONVERGENCE_MODEL.md](./docs/CONVERGENCE_MODEL.md)），并原地更新唯一一条置顶评论和 `PR Truce Gate` Check Run：
+每次 PR 更新或评论触发时，`pr-truce` 会分页拉取完整时间线并原地更新唯一一条置顶摘要评论（开启 `mode: gate` 时同步更新 `PR Truce Gate` Check Run）：
 
-- **只卡阻断项**：结合 Conventional Comments 前缀（`blocking:`、`issue:`、`bug:`、`security:`、`[P0]`/`[P1]` vs `nit:`、`suggestion:`、`question:`、`[P2]`/`[P3]`）与 Review 状态（`CHANGES_REQUESTED` vs `COMMENTED`）分类。未解决阻断项清零即放行，`nit` 线程不卡合入。
-- **第 1 轮契约锁与 Scope Creep 提示**：锁定第 1 轮阻断清单；第 2 轮以后在未改动文件上新开的线程会自动标记预警。
-- **一句 `/defer` 转 Issue**：在任意评论线程回复 `/defer`，自动创建关联 Follow-up Issue（附文件路径、行号与原评论链接）并移出阻断门禁。
-- **3 轮熔断器**：超过 `max_rounds`（默认 3）或单线程回复达 4 条，自动打上 `needs-sync` 标签，引导转 5 分钟语音对齐或由 Reviewer 直接 push commit。
+- **三档诚实分类**：首屏直接展开 **Must fix（必改项）** 和 **Needs confirmation（未标注人类 `COMMENTED` 评论，防漏真 bug）**，同时折叠 `nit:` / AI 降噪建议、已延期项和已解决项。
+- **可靠幂等的 `/defer`**：只有权限符合（默认线程评审者或仓内维护者）且 Follow-up Issue 创建成功后，才将该线程标为已延期并附 Issue 链接；重试同一指令不会重复建单。
 - **AI Bot 降噪封顶**：自动降级风格类 nit，并在第 2 轮后封顶 CodeRabbit / Cursor Bugbot / Copilot / Codex / Claude 等 AI Reviewer 的非致命新评论。
-
-也可以直接打开本地 [`docs/index.html`](./docs/index.html) 或访问 [在线模拟器](https://ll333111.github.io/pr-truce/) 交互体验全部状态切换。
+- **可选 3 轮熔断器**：默认关闭以降低首次试用摩擦；设置 `circuit_breaker.enabled: true` 后可提示超时轮次和拉锯线程。
+- **时效与完整性提示**：摘要底部明确标注上次核对 UTC 时间、API 分页是否完整以及 `/truce` 手动刷新提示（GitHub Actions 不会因单独点击 Resolve conversation 而触发重跑）。
 
 ## 评论指令
 
@@ -138,8 +142,9 @@ npx pr-truce distill owner/repo --target cursor-rules --out .cursor/rules/pr-tru
 
 - 100% 运行在 GitHub Actions Runner 或本地终端，源码与评论不会传给任何外部服务器。
 - 无后端、无遥测、不强制依赖外部 LLM Key。
-- 最小权限声明：`contents: read`、`pull-requests: write`、`issues: write`、`checks: write`。
-- 关于自动折叠线程：GitHub 默认 `GITHUB_TOKEN` 不允许调用 GraphQL `resolveReviewThread`。默认情况下 `/defer` 仍会创建 Issue、回帖并让门禁变绿；仅当需要自动折叠线程时才需传入细粒度 PAT 或 GitHub App Token。
+- **基分支配置与指令鉴权**：Action 通过 GitHub API 从 PR 的 **base 分支**读取 `.github/pr-truce.yml`（PR 自身修改配置不会放宽当前门禁）。`/defer`、`/blocking`、`/non-blocking`、`/sync-resolved` 均校验评论者权限，且 `/defer` 必须由 Bot 回帖确认建单回执才生效。由于 GitHub 原生允许 PR 作者手动 Resolve 对话，`PR Truce Gate` 属于团队协作收敛信号而非安全边界——分支保护请继续配合开启 **"Require approvals（至少一人批准）"**。
+- **最小权限与 Fork PR 说明**：默认 `mode: summary` 仅需 `contents: read` 与 `pull-requests: write`；按需开启 `/defer` 时加 `issues: write`，开启 `mode: gate` 时加 `checks: write`。注意 GitHub 对来自公开 Fork 的 `pull_request` 事件仅授予只读 `GITHUB_TOKEN`，`pr-truce` 会降级告警而不崩溃；完整评论、门禁写入与 `/defer` 建单适用于同仓库分支 PR。
+- **关于自动折叠线程**：GitHub 默认 `GITHUB_TOKEN` 不允许调用 GraphQL `resolveReviewThread`。默认情况下 `/defer` 仍会创建 Issue、回帖并让门禁变绿；仅当需要自动折叠线程时才需传入细粒度 PAT 或 GitHub App Token。
 
 ## 取舍与边界
 

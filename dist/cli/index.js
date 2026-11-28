@@ -7370,11 +7370,12 @@ import { dirname, join, resolve } from "node:path";
 // src/core/config.ts
 var import_yaml = __toESM(require_dist(), 1);
 var DEFAULT_CONFIG = {
+  mode: "summary",
   max_rounds: 3,
   max_thread_replies: 4,
   lock_contract_round: 1,
   classification: {
-    unlabeled_mode: "review_state",
+    unlabeled_mode: "triage",
     blocking_prefixes: [
       "blocking",
       "blocker",
@@ -7422,9 +7423,11 @@ var DEFAULT_CONFIG = {
   defer: {
     enabled: true,
     issue_labels: ["pr-truce:deferred", "follow-up"],
-    resolve_thread: true
+    resolve_thread: true,
+    allowed_authors: "reviewer_or_maintainer"
   },
   circuit_breaker: {
+    enabled: false,
     label: "needs-sync",
     escalate_to: []
   },
@@ -7456,9 +7459,13 @@ function asString(value, fallback) {
 }
 function mergeConfig(partial) {
   const input = partial ?? {};
+  const mode = input.mode === "summary" || input.mode === "gate" ? input.mode : DEFAULT_CONFIG.mode;
   const unlabeled = input.classification?.unlabeled_mode;
-  const unlabeledMode = unlabeled === "review_state" || unlabeled === "blocking" || unlabeled === "non_blocking" ? unlabeled : DEFAULT_CONFIG.classification.unlabeled_mode;
+  const unlabeledMode = unlabeled === "triage" || unlabeled === "review_state" || unlabeled === "blocking" || unlabeled === "non_blocking" ? unlabeled : DEFAULT_CONFIG.classification.unlabeled_mode;
+  const allowedAuthorsRaw = input.defer?.allowed_authors;
+  const allowedAuthors = allowedAuthorsRaw === "reviewer_or_maintainer" || allowedAuthorsRaw === "maintainer" || allowedAuthorsRaw === "anyone" ? allowedAuthorsRaw : DEFAULT_CONFIG.defer.allowed_authors;
   return {
+    mode,
     max_rounds: asNumber(input.max_rounds, DEFAULT_CONFIG.max_rounds, 1),
     max_thread_replies: asNumber(input.max_thread_replies, DEFAULT_CONFIG.max_thread_replies, 2),
     lock_contract_round: asNumber(input.lock_contract_round, DEFAULT_CONFIG.lock_contract_round, 1),
@@ -7488,9 +7495,11 @@ function mergeConfig(partial) {
     defer: {
       enabled: asBoolean(input.defer?.enabled, DEFAULT_CONFIG.defer.enabled),
       issue_labels: asStringArray(input.defer?.issue_labels, DEFAULT_CONFIG.defer.issue_labels),
-      resolve_thread: asBoolean(input.defer?.resolve_thread, DEFAULT_CONFIG.defer.resolve_thread)
+      resolve_thread: asBoolean(input.defer?.resolve_thread, DEFAULT_CONFIG.defer.resolve_thread),
+      allowed_authors: allowedAuthors
     },
     circuit_breaker: {
+      enabled: asBoolean(input.circuit_breaker?.enabled, DEFAULT_CONFIG.circuit_breaker.enabled),
       label: asString(input.circuit_breaker?.label, DEFAULT_CONFIG.circuit_breaker.label),
       escalate_to: asStringArray(
         input.circuit_breaker?.escalate_to,
@@ -7509,20 +7518,144 @@ function mergeConfig(partial) {
     }
   };
 }
+var SCHEMA_SPEC = {
+  mode: "string",
+  max_rounds: "number",
+  max_thread_replies: "number",
+  lock_contract_round: "number",
+  classification: {
+    unlabeled_mode: "string",
+    blocking_prefixes: "string[]",
+    non_blocking_prefixes: "string[]"
+  },
+  ai_bot_policy: {
+    enabled: "boolean",
+    downgrade_nits: "boolean",
+    max_rounds: "number",
+    known_bots: "string[]"
+  },
+  defer: {
+    enabled: "boolean",
+    issue_labels: "string[]",
+    resolve_thread: "boolean",
+    allowed_authors: "string"
+  },
+  circuit_breaker: {
+    enabled: "boolean",
+    label: "string",
+    escalate_to: "string[]"
+  },
+  gate: {
+    check_name: "string",
+    fail_on_circuit_breaker: "boolean"
+  },
+  dashboard: {
+    show_footer: "boolean"
+  }
+};
+function matchesExpectedType(value, expected) {
+  if (expected === "boolean") return typeof value === "boolean";
+  if (expected === "number") return typeof value === "number" && Number.isFinite(value);
+  if (expected === "string") return typeof value === "string";
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+function validateConfigWarnings(raw) {
+  if (raw === null || raw === void 0) return [];
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return ["Top-level config must be a YAML mapping/object."];
+  }
+  const warnings = [];
+  const obj = raw;
+  for (const [key, val] of Object.entries(obj)) {
+    if (val === void 0) continue;
+    const spec = SCHEMA_SPEC[key];
+    if (!spec) {
+      warnings.push(`Unknown config key '${key}'.`);
+      continue;
+    }
+    if (typeof spec === "string") {
+      if (!matchesExpectedType(val, spec)) {
+        warnings.push(`Config key '${key}' expects ${spec}, got ${typeof val}.`);
+      } else if (key === "mode" && val !== "summary" && val !== "gate") {
+        warnings.push(`Config key 'mode' expects 'summary' | 'gate', got '${String(val)}'.`);
+      }
+    } else {
+      if (typeof val !== "object" || val === null || Array.isArray(val)) {
+        warnings.push(`Config section '${key}' expects an object.`);
+        continue;
+      }
+      for (const [subKey, subVal] of Object.entries(val)) {
+        if (subVal === void 0) continue;
+        const subSpec = spec[subKey];
+        if (!subSpec) {
+          warnings.push(`Unknown config key '${key}.${subKey}'.`);
+          continue;
+        }
+        if (!matchesExpectedType(subVal, subSpec)) {
+          warnings.push(`Config key '${key}.${subKey}' expects ${subSpec}, got ${typeof subVal}.`);
+        } else if (key === "classification" && subKey === "unlabeled_mode" && !["triage", "review_state", "blocking", "non_blocking"].includes(String(subVal))) {
+          warnings.push(
+            `Config key 'classification.unlabeled_mode' expects triage | review_state | blocking | non_blocking, got '${String(subVal)}'.`
+          );
+        } else if (key === "defer" && subKey === "allowed_authors" && !["reviewer_or_maintainer", "maintainer", "anyone"].includes(String(subVal))) {
+          warnings.push(
+            `Config key 'defer.allowed_authors' expects reviewer_or_maintainer | maintainer | anyone, got '${String(subVal)}'.`
+          );
+        }
+      }
+    }
+  }
+  return warnings;
+}
+function parseConfigYaml(yamlContent, onWarn = (msg) => console.warn(`[pr-truce] Config warning: ${msg}`)) {
+  if (!yamlContent.trim()) {
+    return mergeConfig();
+  }
+  const parsed = (0, import_yaml.parse)(yamlContent);
+  for (const warning of validateConfigWarnings(parsed)) {
+    onWarn(warning);
+  }
+  return mergeConfig(
+    parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
+  );
+}
 
 // src/core/classifier.ts
-var SLASH_BLOCKING_RE = /(?:^|\s)\/blocking(?:\s|$)/i;
-var SLASH_NON_BLOCKING_RE = /(?:^|\s)\/non-blocking(?:\s|$)/i;
-var SLASH_DEFER_RE = /(?:^|\s)\/defer(?:\s|$)/i;
-var CONVENTIONAL_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?([a-zA-Z][a-zA-Z0-9_-]{1,20})(?:\s*\(([^)]+)\))?\s*(?:\*\*|\*)?\s*[:\-—–]\s*(.+)/;
+var DEFER_ERROR_MARKER = "<!-- pr-truce:defer-error -->";
+var DASHBOARD_COMMENT_MARKER = "<!-- pr-truce:dashboard -->";
+var DEFER_RECEIPT_RE = /<!--\s*pr-truce:deferred\s+issue=#(\d+)\s+url=(\S+)\s*-->/g;
+var MAINTAINER_ASSOCIATIONS = /* @__PURE__ */ new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+function isBotAccount(login, isBotFlag) {
+  return isBotFlag || login.toLowerCase().endsWith("[bot]");
+}
+function normalizeBotLogin(login) {
+  return login.toLowerCase().replace(/\[bot\]$/, "");
+}
+function isAuthorizedForSeverityOverride(params) {
+  const requesterLower = params.requester.toLowerCase();
+  const threadAuthorLower = params.threadAuthor.toLowerCase();
+  const prAuthorLower = params.prAuthor?.toLowerCase();
+  const isMaintainer = Boolean(
+    params.authorAssociation && MAINTAINER_ASSOCIATIONS.has(params.authorAssociation.toUpperCase())
+  );
+  const isThreadAuthor = requesterLower === threadAuthorLower;
+  const isPrAuthor = Boolean(prAuthorLower && requesterLower === prAuthorLower);
+  if (params.command === "blocking") {
+    return isThreadAuthor || isMaintainer;
+  }
+  if (isThreadAuthor) return true;
+  if (params.threadAuthorIsBot) return isMaintainer || isPrAuthor;
+  return isMaintainer && !isPrAuthor;
+}
+var SLASH_BLOCKING_RE = /(?:^|\r?\n)\s*\/blocking(?:\s|$)/i;
+var SLASH_NON_BLOCKING_RE = /(?:^|\r?\n)\s*\/non-blocking(?:\s|$)/i;
+var SLASH_DEFER_RE = /(?:^|\r?\n)\s*\/defer(?:[ \t]+([^\r\n]*))?(?=\r?\n|$)/i;
+var CONVENTIONAL_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?([a-zA-Z][a-zA-Z0-9_-]{1,20})(?:\s*\(([^)]+)\))?\s*(?:\*\*|\*)?\s*(?::(?:\*\*|\*)?\s+|[—–]\s+|\s+-\s+)(.+)/;
 var BRACKET_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?\[([^\]]{2,30})\]\s*[:\-—–]?\s*(.+)/;
 var AI_CRITICAL_BADGE_RE = /(?:potential issue|critical|security|vulnerability|bug|error|race condition|data loss|🔴|🚨)/i;
-var AI_NIT_BADGE_RE = /(?:nitpick|refactor suggestion|style|optional|minor|trivial|documentation|🧹|🛠️|💡|ℹ️)/i;
-function isKnownBot(login, isBotFlag, config) {
-  if (isBotFlag) return true;
-  const lower = login.toLowerCase();
-  if (lower.endsWith("[bot]")) return true;
-  return config.ai_bot_policy.known_bots.some((bot) => bot.toLowerCase() === lower);
+function isKnownBot(login, _isBotFlag, config) {
+  const norm = normalizeBotLogin(login);
+  return config.ai_bot_policy.known_bots.some((bot) => normalizeBotLogin(bot) === norm);
 }
 function extractSummary(body, maxLen = 88) {
   const lines = body.split(/\r?\n/).map((line) => line.replace(/^>+\s?/, "").trim()).filter((line) => line.length > 0 && !line.startsWith("<!--") && !line.startsWith("```"));
@@ -7531,32 +7664,85 @@ function extractSummary(body, maxLen = 88) {
   return `${firstLine.slice(0, maxLen - 1).trimEnd()}\u2026`;
 }
 function parseExplicitDecorations(text) {
-  const lower = text.toLowerCase();
-  if (lower.includes("non-blocking") || lower.includes("nonblocking") || lower.includes("non blocking") || lower.includes("optional") || lower.includes("if-minor") || lower.includes("nit")) {
+  if (/\b(?:non[- ]?blocking|nonblocking|optional|if[- ]minor|nit|nitpick)\b/i.test(text)) {
     return "non_blocking";
   }
-  if (lower.includes("blocking") || lower.includes("blocker") || lower.includes("must-fix")) {
+  if (/\b(?:blocking|blocker|must[- ]?fix)\b/i.test(text)) {
     return "blocking";
   }
   return null;
 }
-function findLastSlashOverride(comments) {
+function findLastSlashOverride(comments, ctx) {
   let override = null;
   let isDeferred = false;
+  let deferredIssueNumber;
+  let deferredIssueUrl;
+  let deferPending = false;
   for (const comment of comments) {
     const body = comment.body ?? "";
+    const commentIsBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
+    if (commentIsBot) {
+      DEFER_RECEIPT_RE.lastIndex = 0;
+      let receiptMatch = null;
+      let current;
+      while ((current = DEFER_RECEIPT_RE.exec(body)) !== null) {
+        receiptMatch = current;
+      }
+      if (receiptMatch) {
+        const issueNum = Number.parseInt(receiptMatch[1] ?? "", 10);
+        const issueUrl = receiptMatch[2] ?? "";
+        if (Number.isFinite(issueNum) && issueUrl.length > 0) {
+          isDeferred = true;
+          override = "non_blocking";
+          deferredIssueNumber = issueNum;
+          deferredIssueUrl = issueUrl;
+          deferPending = false;
+        }
+      }
+      continue;
+    }
+    if (body.includes(DEFER_ERROR_MARKER) || body.includes(DASHBOARD_COMMENT_MARKER)) {
+      continue;
+    }
     if (SLASH_DEFER_RE.test(body)) {
-      isDeferred = true;
-      override = "non_blocking";
+      if (!isDeferred) {
+        deferPending = true;
+      }
     } else if (SLASH_NON_BLOCKING_RE.test(body)) {
-      override = "non_blocking";
+      if (isAuthorizedForSeverityOverride({
+        command: "non_blocking",
+        requester: comment.authorLogin,
+        prAuthor: ctx.prAuthor,
+        threadAuthor: ctx.threadAuthor,
+        threadAuthorIsBot: ctx.threadAuthorIsBot,
+        authorAssociation: comment.authorAssociation
+      })) {
+        override = "non_blocking";
+        isDeferred = false;
+        deferredIssueNumber = void 0;
+        deferredIssueUrl = void 0;
+        deferPending = false;
+      }
     } else if (SLASH_BLOCKING_RE.test(body)) {
-      override = "blocking";
+      if (isAuthorizedForSeverityOverride({
+        command: "blocking",
+        requester: comment.authorLogin,
+        prAuthor: ctx.prAuthor,
+        threadAuthor: ctx.threadAuthor,
+        threadAuthorIsBot: ctx.threadAuthorIsBot,
+        authorAssociation: comment.authorAssociation
+      })) {
+        override = "blocking";
+        isDeferred = false;
+        deferredIssueNumber = void 0;
+        deferredIssueUrl = void 0;
+        deferPending = false;
+      }
     }
   }
-  return { override, isDeferred };
+  return { override, isDeferred, deferredIssueNumber, deferredIssueUrl, deferPending };
 }
-function classifyThread(thread, originRound, config) {
+function classifyThread(thread, originRound, config, prAuthor) {
   const root = thread.comments[0];
   if (!root) {
     return {
@@ -7570,15 +7756,23 @@ function classifyThread(thread, originRound, config) {
     };
   }
   const isBotOrigin = isKnownBot(root.authorLogin, root.authorIsBot, config);
+  const threadAuthorIsBot = isBotOrigin || isBotAccount(root.authorLogin, root.authorIsBot);
   const summary = extractSummary(root.body);
-  const { override, isDeferred } = findLastSlashOverride(thread.comments);
+  const { override, isDeferred, deferredIssueNumber, deferredIssueUrl, deferPending } = findLastSlashOverride(thread.comments, {
+    prAuthor,
+    threadAuthor: root.authorLogin,
+    threadAuthorIsBot
+  });
   if (override) {
     return {
       severity: override,
-      label: isDeferred ? "deferred" : override,
-      reason: isDeferred ? "Deferred to follow-up issue via /defer" : `Explicit /${override === "blocking" ? "blocking" : "non-blocking"} override`,
+      label: isDeferred ? "deferred" : override === "non_blocking" ? "non-blocking" : "blocking",
+      reason: isDeferred ? `Deferred to follow-up issue #${deferredIssueNumber}` : `Explicit /${override === "blocking" ? "blocking" : "non-blocking"} override`,
       isBotOrigin,
       isDeferred,
+      deferredIssueNumber,
+      deferredIssueUrl,
+      deferPending: false,
       suppressedByAiCap: false,
       summary
     };
@@ -7632,7 +7826,7 @@ function classifyThread(thread, originRound, config) {
   }
   if (!severity) {
     const bodyLower = root.body.toLowerCase();
-    if (/\(non-?blocking\)/i.test(root.body) || /\bfeel free to ignore\b/i.test(bodyLower) || /\boptional\b/i.test(firstLine)) {
+    if (/\((?:non-?blocking|optional)\)/i.test(root.body) || /\bfeel free to ignore\b/i.test(bodyLower)) {
       severity = "non_blocking";
       label = "non-blocking";
       reason = "Explicitly marked non-blocking/optional";
@@ -7644,8 +7838,12 @@ function classifyThread(thread, originRound, config) {
   }
   if (isBotOrigin && config.ai_bot_policy.enabled) {
     const looksCritical = AI_CRITICAL_BADGE_RE.test(root.body);
-    const looksNit = AI_NIT_BADGE_RE.test(root.body);
-    if (originRound > config.ai_bot_policy.max_rounds && !looksCritical) {
+    if (severity === "blocking") {
+    } else if (looksCritical) {
+      severity = "blocking";
+      label = label ?? "ai-issue";
+      reason = "AI reviewer flagged potential bug/security issue";
+    } else if (originRound > config.ai_bot_policy.max_rounds) {
       return {
         severity: "non_blocking",
         label: label ?? "ai-capped",
@@ -7655,8 +7853,7 @@ function classifyThread(thread, originRound, config) {
         suppressedByAiCap: true,
         summary
       };
-    }
-    if (config.ai_bot_policy.downgrade_nits && (looksNit || !looksCritical && severity !== "blocking")) {
+    } else if (config.ai_bot_policy.downgrade_nits) {
       return {
         severity: "non_blocking",
         label: label ?? "ai-nit",
@@ -7667,11 +7864,6 @@ function classifyThread(thread, originRound, config) {
         summary
       };
     }
-    if (looksCritical && !severity) {
-      severity = "blocking";
-      label = "ai-issue";
-      reason = "AI reviewer flagged potential bug/security issue";
-    }
   }
   if (!severity) {
     const mode = config.classification.unlabeled_mode;
@@ -7681,16 +7873,28 @@ function classifyThread(thread, originRound, config) {
     } else if (mode === "non_blocking") {
       severity = "non_blocking";
       reason = "Unlabeled comment (default policy: non_blocking)";
-    } else {
+    } else if (mode === "review_state") {
       if (root.reviewState === "CHANGES_REQUESTED") {
         severity = "blocking";
-        reason = "Submitted under REQUEST_CHANGES review";
+        reason = "Submitted under CHANGES_REQUESTED review";
       } else if (root.reviewState === "COMMENTED" || root.reviewState === "APPROVED") {
         severity = "non_blocking";
         reason = `Submitted under ${root.reviewState} review`;
       } else {
         severity = "blocking";
         reason = "Unlabeled review thread";
+      }
+    } else {
+      if (root.reviewState === "CHANGES_REQUESTED") {
+        severity = "blocking";
+        reason = "Submitted under CHANGES_REQUESTED review";
+      } else if (root.reviewState === "APPROVED") {
+        severity = "non_blocking";
+        reason = "Submitted under APPROVED review";
+      } else {
+        severity = "needs_triage";
+        label = "needs-triage";
+        reason = "Unlabeled comment \u2014 reply /blocking or /non-blocking to confirm";
       }
     }
   }
@@ -7700,6 +7904,7 @@ function classifyThread(thread, originRound, config) {
     reason,
     isBotOrigin,
     isDeferred: false,
+    deferPending: deferPending || void 0,
     suppressedByAiCap: false,
     summary
   };
@@ -7710,14 +7915,25 @@ function toMs(iso) {
   const ms = Date.parse(iso);
   return Number.isNaN(ms) ? 0 : ms;
 }
+function buildPushTimestamps(pr) {
+  const entries = [];
+  for (const c of pr.commits) {
+    const at = c.pushedAt ?? c.committedAt;
+    entries.push({ at, ms: toMs(at) });
+  }
+  for (const at of pr.pushEvents ?? []) {
+    entries.push({ at, ms: toMs(at) });
+  }
+  entries.sort((a, b) => a.ms - b.ms);
+  return entries;
+}
 function computeRoundMilestones(pr, config) {
   const authorLower = pr.authorLogin.toLowerCase();
   const feedbackEvents = [];
   for (const review of pr.reviews) {
     if (review.authorLogin.toLowerCase() === authorLower) continue;
     if (review.state === "PENDING" || review.state === "DISMISSED") continue;
-    const isBot = isKnownBot(review.authorLogin, review.authorIsBot, config);
-    if (isBot && review.state === "COMMENTED" && config.ai_bot_policy.enabled) {
+    if (isBotAccount(review.authorLogin, review.authorIsBot) || isKnownBot(review.authorLogin, review.authorIsBot, config)) {
       continue;
     }
     feedbackEvents.push({
@@ -7725,15 +7941,16 @@ function computeRoundMilestones(pr, config) {
       at: review.submittedAt,
       ms: toMs(review.submittedAt),
       authorLogin: review.authorLogin,
-      isBot,
-      isRequestChanges: review.state === "CHANGES_REQUESTED"
+      commitOid: review.commitOid
     });
   }
   for (const thread of pr.threads) {
     const root = thread.comments[0];
     if (!root) continue;
     if (root.authorLogin.toLowerCase() === authorLower) continue;
-    const isBot = isKnownBot(root.authorLogin, root.authorIsBot, config);
+    if (isBotAccount(root.authorLogin, root.authorIsBot) || isKnownBot(root.authorLogin, root.authorIsBot, config)) {
+      continue;
+    }
     const ms = toMs(root.createdAt);
     const nearExisting = feedbackEvents.some(
       (ev) => ev.authorLogin.toLowerCase() === root.authorLogin.toLowerCase() && Math.abs(ev.ms - ms) <= 1e4
@@ -7743,17 +7960,16 @@ function computeRoundMilestones(pr, config) {
         id: root.id,
         at: root.createdAt,
         ms,
-        authorLogin: root.authorLogin,
-        isBot,
-        isRequestChanges: root.reviewState === "CHANGES_REQUESTED"
+        authorLogin: root.authorLogin
       });
     }
   }
   feedbackEvents.sort((a, b) => a.ms - b.ms);
-  const commits = [...pr.commits].map((c) => ({ ...c, ms: toMs(c.committedAt) })).sort((a, b) => a.ms - b.ms);
+  const pushes = buildPushTimestamps(pr);
   const milestones = [];
   let lastRoundStartedMs = -1;
   let lastPushAfterRoundMs = -1;
+  let lastRoundCommitOid;
   for (const fb of feedbackEvents) {
     if (milestones.length === 0) {
       milestones.push({
@@ -7763,15 +7979,22 @@ function computeRoundMilestones(pr, config) {
         reviewerLogin: fb.authorLogin
       });
       lastRoundStartedMs = fb.ms;
+      lastRoundCommitOid = fb.commitOid;
       continue;
     }
-    const pushBetween = commits.find((c) => c.ms > lastRoundStartedMs && c.ms < fb.ms);
-    if (pushBetween && pushBetween.ms > lastPushAfterRoundMs) {
+    const pushBetween = pushes.find((p) => p.ms > lastRoundStartedMs && p.ms < fb.ms);
+    const hasDistinctPush = Boolean(pushBetween && pushBetween.ms > lastPushAfterRoundMs);
+    const hasDistinctCommitOid = Boolean(
+      lastRoundCommitOid && fb.commitOid && fb.commitOid !== lastRoundCommitOid
+    );
+    if (hasDistinctPush || hasDistinctCommitOid) {
       const prev = milestones[milestones.length - 1];
-      if (prev && !prev.authorPushAfterAt) {
-        prev.authorPushAfterAt = pushBetween.committedAt;
+      if (prev && !prev.authorPushAfterAt && pushBetween) {
+        prev.authorPushAfterAt = pushBetween.at;
       }
-      lastPushAfterRoundMs = pushBetween.ms;
+      if (pushBetween) {
+        lastPushAfterRoundMs = pushBetween.ms;
+      }
       milestones.push({
         round: milestones.length + 1,
         startedAt: fb.at,
@@ -7779,14 +8002,19 @@ function computeRoundMilestones(pr, config) {
         reviewerLogin: fb.authorLogin
       });
       lastRoundStartedMs = fb.ms;
+      if (fb.commitOid) {
+        lastRoundCommitOid = fb.commitOid;
+      }
+    } else if (!lastRoundCommitOid && fb.commitOid) {
+      lastRoundCommitOid = fb.commitOid;
     }
   }
   if (milestones.length > 0) {
     const last = milestones[milestones.length - 1];
     const lastMs = toMs(last.startedAt);
-    const laterPush = commits.find((c) => c.ms > lastMs);
+    const laterPush = pushes.find((p) => p.ms > lastMs);
     if (laterPush) {
-      last.authorPushAfterAt = laterPush.committedAt;
+      last.authorPushAfterAt = laterPush.at;
     }
   }
   return milestones;
@@ -7804,7 +8032,7 @@ function resolveThreadOriginRound(createdAt, milestones) {
   }
   return assigned;
 }
-function computeAttentionState(pr, milestones, unresolvedBlocking, config) {
+function computeAttentionState(pr, milestones, unresolvedBlocking, config, unresolvedNeedsTriage = []) {
   if (pr.isDraft) {
     return {
       waitingOn: "draft",
@@ -7813,29 +8041,35 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config) {
     };
   }
   const authorLower = pr.authorLogin.toLowerCase();
-  const latestReviewByReviewer = /* @__PURE__ */ new Map();
+  const latestDecisionByReviewer = /* @__PURE__ */ new Map();
+  const humanReviewersSet = /* @__PURE__ */ new Set();
   for (const r of pr.reviews) {
     if (r.authorLogin.toLowerCase() === authorLower) continue;
-    if (isKnownBot(r.authorLogin, r.authorIsBot, config)) continue;
+    if (isBotAccount(r.authorLogin, r.authorIsBot) || isKnownBot(r.authorLogin, r.authorIsBot, config)) {
+      continue;
+    }
     if (r.state === "PENDING" || r.state === "DISMISSED") continue;
-    const ms = toMs(r.submittedAt);
-    const prev = latestReviewByReviewer.get(r.authorLogin);
-    if (!prev || ms >= prev.at) {
-      latestReviewByReviewer.set(r.authorLogin, { state: r.state, at: ms });
+    humanReviewersSet.add(r.authorLogin);
+    if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") {
+      const ms = toMs(r.submittedAt);
+      const prev = latestDecisionByReviewer.get(r.authorLogin);
+      if (!prev || ms >= prev.at) {
+        latestDecisionByReviewer.set(r.authorLogin, { state: r.state, at: ms });
+      }
     }
   }
-  const humanReviewers = Array.from(latestReviewByReviewer.keys());
+  const humanReviewers = Array.from(humanReviewersSet);
   const requestedReviewers = pr.requestedReviewers.filter(
     (r) => r.toLowerCase() !== authorLower
   );
   const candidateReviewers = requestedReviewers.length > 0 ? requestedReviewers : humanReviewers.length > 0 ? humanReviewers : [];
-  const hasHumanApproval = Array.from(latestReviewByReviewer.values()).some(
+  const hasHumanApproval = Array.from(latestDecisionByReviewer.values()).some(
     (r) => r.state === "APPROVED"
   );
-  const hasActiveRequestChanges = Array.from(latestReviewByReviewer.values()).some(
+  const hasActiveRequestChanges = Array.from(latestDecisionByReviewer.values()).some(
     (r) => r.state === "CHANGES_REQUESTED"
   );
-  if (hasHumanApproval && unresolvedBlocking.length === 0 && !hasActiveRequestChanges) {
+  if (hasHumanApproval && unresolvedBlocking.length === 0 && unresolvedNeedsTriage.length === 0 && !hasActiveRequestChanges) {
     return {
       waitingOn: "ready",
       actors: [pr.authorLogin],
@@ -7851,12 +8085,16 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config) {
   }
   const lastMilestone = milestones[milestones.length - 1];
   const lastFeedbackMs = toMs(lastMilestone.startedAt);
-  const latestCommitMs = pr.commits.reduce((max, c) => Math.max(max, toMs(c.committedAt)), 0);
-  const authorRepliedLastOnAllBlocking = unresolvedBlocking.every((ct) => {
+  const latestCommitMs = Math.max(
+    pr.commits.reduce((max, c) => Math.max(max, toMs(c.pushedAt ?? c.committedAt)), 0),
+    (pr.pushEvents ?? []).reduce((max, at) => Math.max(max, toMs(at)), 0)
+  );
+  const actionable = [...unresolvedBlocking, ...unresolvedNeedsTriage];
+  const authorRepliedLastOnAllActionable = actionable.every((ct) => {
     const lastComment = ct.thread.comments[ct.thread.comments.length - 1];
     return lastComment?.authorLogin.toLowerCase() === authorLower;
   });
-  if (latestCommitMs > lastFeedbackMs && (unresolvedBlocking.length === 0 || authorRepliedLastOnAllBlocking)) {
+  if (latestCommitMs > lastFeedbackMs && (actionable.length === 0 || authorRepliedLastOnAllActionable)) {
     return {
       waitingOn: "reviewer",
       actors: candidateReviewers,
@@ -7867,7 +8105,27 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config) {
     return {
       waitingOn: "author",
       actors: [pr.authorLogin],
-      reason: unresolvedBlocking.length > 0 ? `${unresolvedBlocking.length} blocking item(s) waiting on author` : "Changes requested by reviewer"
+      nextActors: candidateReviewers,
+      reason: unresolvedBlocking.length > 0 ? `${unresolvedBlocking.length} must-fix item(s) waiting on author` : "Changes requested by reviewer"
+    };
+  }
+  if (unresolvedNeedsTriage.length > 0) {
+    const authorRepliedLastOnTriage = unresolvedNeedsTriage.every((ct) => {
+      const lastComment = ct.thread.comments[ct.thread.comments.length - 1];
+      return lastComment?.authorLogin.toLowerCase() === authorLower;
+    });
+    if (authorRepliedLastOnTriage) {
+      return {
+        waitingOn: "reviewer",
+        actors: candidateReviewers,
+        reason: "Author replied on unconfirmed thread(s); awaiting reviewer confirmation"
+      };
+    }
+    return {
+      waitingOn: "author",
+      actors: [pr.authorLogin],
+      nextActors: candidateReviewers,
+      reason: `${unresolvedNeedsTriage.length} unconfirmed thread(s) need response or classification`
     };
   }
   return {
@@ -7878,14 +8136,33 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config) {
 }
 
 // src/core/engine.ts
-var SYNC_RESOLVED_RE = /(?:^|\n)\s*\/sync-resolved(?:\s+(.*))?/i;
+var SYNC_RESOLVED_RE = /(?:^|\r?\n)\s*\/sync-resolved(?:\s+(.*))?/i;
+var MAINTAINER_ASSOCIATIONS2 = /* @__PURE__ */ new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 function toMs2(iso) {
   const ms = Date.parse(iso);
   return Number.isNaN(ms) ? 0 : ms;
 }
-function findLatestSyncResolution(pr) {
+function findLatestSyncResolution(pr, config) {
+  const authorLower = pr.authorLogin.toLowerCase();
+  const humanReviewers = /* @__PURE__ */ new Set();
+  for (const r of pr.reviews) {
+    if (r.authorLogin.toLowerCase() === authorLower) continue;
+    if (r.state === "PENDING" || r.state === "DISMISSED") continue;
+    if (isBotAccount(r.authorLogin, r.authorIsBot) || isKnownBot(r.authorLogin, r.authorIsBot, config)) {
+      continue;
+    }
+    humanReviewers.add(r.authorLogin.toLowerCase());
+  }
   let latest = null;
   for (const comment of pr.issueComments) {
+    if (isBotAccount(comment.authorLogin, comment.authorIsBot)) continue;
+    const commenterLower = comment.authorLogin.toLowerCase();
+    if (commenterLower === authorLower) continue;
+    const isMaintainer = Boolean(
+      comment.authorAssociation && MAINTAINER_ASSOCIATIONS2.has(comment.authorAssociation.toUpperCase())
+    );
+    const isReviewer = humanReviewers.has(commenterLower);
+    if (!isMaintainer && !isReviewer) continue;
     const match = comment.body.match(SYNC_RESOLVED_RE);
     if (match) {
       const ms = toMs2(comment.createdAt);
@@ -7903,6 +8180,11 @@ function findLatestSyncResolution(pr) {
 function evaluateConvergence(pr, config) {
   const milestones = computeRoundMilestones(pr, config);
   const currentRound = milestones.length;
+  const completeness = pr.completeness ?? {
+    complete: true,
+    truncatedSections: []
+  };
+  const checkedAt = pr.fetchedAt ?? (/* @__PURE__ */ new Date()).toISOString();
   const lockMilestone = milestones.find((m) => m.round === config.lock_contract_round);
   const lockMs = lockMilestone ? toMs2(lockMilestone.startedAt) : null;
   const filesModifiedAfterLock = /* @__PURE__ */ new Set();
@@ -7920,23 +8202,16 @@ function evaluateConvergence(pr, config) {
   const classifiedThreads = pr.threads.map((thread) => {
     const root = thread.comments[0];
     const originRound = root ? resolveThreadOriginRound(root.createdAt, milestones) : Math.max(1, currentRound);
-    const cls = classifyThread(thread, originRound, config);
+    const cls = classifyThread(thread, originRound, config, pr.authorLogin);
+    const isPostRoundOne = originRound > config.lock_contract_round;
     const isLockedContractItem = cls.severity === "blocking" && originRound <= config.lock_contract_round;
-    let isScopeCreep = false;
-    if (originRound > config.lock_contract_round && !thread.isResolved && !cls.isDeferred) {
-      if (hasCommitFileData) {
-        if (!filesModifiedAfterLock.has(thread.path)) {
-          isScopeCreep = true;
-        }
-      } else {
-        const isExplicitRegression = cls.label !== null && /^(bug|security|p0|p1|critical|blocking|blocker|important|regression)/i.test(cls.label);
-        if (!isExplicitRegression) {
-          isScopeCreep = true;
-        }
-      }
-    }
+    const isScopeCreep = hasCommitFileData && isPostRoundOne && !thread.isResolved && !cls.isDeferred && !filesModifiedAfterLock.has(thread.path);
+    const humanReplies = thread.comments.filter((c) => {
+      const body = c.body ?? "";
+      return !isBotAccount(c.authorLogin, c.authorIsBot) && !body.includes(DEFER_ERROR_MARKER) && !body.includes("<!-- pr-truce:deferred");
+    }).length;
     const replyCount = thread.comments.length;
-    const isPingPongThread = !thread.isResolved && replyCount >= config.max_thread_replies;
+    const isPingPongThread = !thread.isResolved && !cls.isDeferred && cls.severity !== "non_blocking" && humanReplies >= config.max_thread_replies;
     return {
       thread,
       severity: cls.severity,
@@ -7946,6 +8221,10 @@ function evaluateConvergence(pr, config) {
       isBotOrigin: cls.isBotOrigin,
       suppressedByAiCap: cls.suppressedByAiCap,
       isDeferred: cls.isDeferred,
+      deferredIssueNumber: cls.deferredIssueNumber,
+      deferredIssueUrl: cls.deferredIssueUrl,
+      deferPending: cls.deferPending,
+      isPostRoundOne,
       isLockedContractItem,
       isScopeCreep,
       isPingPongThread,
@@ -7957,57 +8236,103 @@ function evaluateConvergence(pr, config) {
   const unresolvedBlocking = classifiedThreads.filter(
     (t) => t.severity === "blocking" && !t.thread.isResolved
   );
+  const unresolvedNeedsTriage = classifiedThreads.filter(
+    (t) => t.severity === "needs_triage" && !t.thread.isResolved && !t.isDeferred
+  );
   const resolvedBlocking = classifiedThreads.filter(
     (t) => t.severity === "blocking" && t.thread.isResolved
   );
+  const resolvedThreads = classifiedThreads.filter((t) => t.thread.isResolved && !t.isDeferred);
   const unresolvedNonBlocking = classifiedThreads.filter(
     (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred
   );
   const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
+  const postRoundOneThreads = classifiedThreads.filter((t) => t.isPostRoundOne);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
   const scopeCreepThreads = classifiedThreads.filter((t) => t.isScopeCreep);
   const pingPongThreads = classifiedThreads.filter((t) => t.isPingPongThread);
   const aiSuppressedThreads = classifiedThreads.filter((t) => t.suppressedByAiCap);
-  const cbReasons = [];
-  if (currentRound > config.max_rounds && unresolvedBlocking.length > 0) {
-    cbReasons.push(
-      `Exceeded max review rounds (${currentRound} / ${config.max_rounds}) with ${unresolvedBlocking.length} unresolved blocking item(s)`
-    );
-  }
-  if (pingPongThreads.length > 0) {
-    cbReasons.push(
-      `${pingPongThreads.length} unresolved thread(s) bounced ${config.max_thread_replies}+ replies`
-    );
-  }
-  const syncRes = findLatestSyncResolution(pr);
-  const latestTriggerMs = Math.max(
-    milestones.length > 0 ? toMs2(milestones[milestones.length - 1].startedAt) : 0,
-    ...pingPongThreads.map((t) => {
-      const last = t.thread.comments[t.thread.comments.length - 1];
-      return last ? toMs2(last.createdAt) : 0;
-    })
-  );
-  const clearedBySync = Boolean(cbReasons.length > 0 && syncRes && syncRes.ms >= latestTriggerMs);
-  const circuitBreaker = {
-    tripped: cbReasons.length > 0 && !clearedBySync,
-    clearedBySync,
-    syncClearedAt: clearedBySync ? syncRes?.at : void 0,
-    syncNote: clearedBySync ? syncRes?.note : void 0,
-    reasons: cbReasons
+  let circuitBreaker = {
+    tripped: false,
+    clearedBySync: false,
+    reasons: []
   };
-  const attention = computeAttentionState(pr, milestones, unresolvedBlocking, config);
+  if (config.circuit_breaker.enabled) {
+    const cbReasons = [];
+    if (currentRound > config.max_rounds && unresolvedBlocking.length > 0) {
+      cbReasons.push(
+        `Exceeded max review rounds (${currentRound} / ${config.max_rounds}) with ${unresolvedBlocking.length} unresolved blocking item(s)`
+      );
+    }
+    if (pingPongThreads.length > 0) {
+      cbReasons.push(
+        `${pingPongThreads.length} unresolved thread(s) bounced ${config.max_thread_replies}+ replies`
+      );
+    }
+    const syncRes = findLatestSyncResolution(pr, config);
+    const latestTriggerMs = Math.max(
+      milestones.length > 0 ? toMs2(milestones[milestones.length - 1].startedAt) : 0,
+      ...pingPongThreads.map((t) => {
+        const last = t.thread.comments[t.thread.comments.length - 1];
+        return last ? toMs2(last.createdAt) : 0;
+      })
+    );
+    const clearedBySync = Boolean(cbReasons.length > 0 && syncRes && syncRes.ms >= latestTriggerMs);
+    circuitBreaker = {
+      tripped: cbReasons.length > 0 && !clearedBySync,
+      clearedBySync,
+      syncClearedAt: clearedBySync ? syncRes?.at : void 0,
+      syncNote: clearedBySync ? syncRes?.note : void 0,
+      reasons: cbReasons
+    };
+  }
+  const attention = computeAttentionState(
+    pr,
+    milestones,
+    unresolvedBlocking,
+    config,
+    unresolvedNeedsTriage
+  );
   const blockingClear = unresolvedBlocking.length === 0;
-  const breakerBlocksGate = config.gate.fail_on_circuit_breaker && circuitBreaker.tripped;
-  const gatePassed = blockingClear && !breakerBlocksGate;
-  const roundLabel = currentRound === 0 ? "Round 0 (Pending)" : `Round ${currentRound}/${config.max_rounds}`;
+  const breakerBlocksGate = config.circuit_breaker.enabled && config.gate.fail_on_circuit_breaker && circuitBreaker.tripped;
+  const gatePassed = completeness.complete && blockingClear && !breakerBlocksGate;
+  const roundLabel = currentRound === 0 ? "Waiting for initial review" : `Round ${currentRound}/${config.max_rounds}`;
+  let gateTitle;
+  let gateSummary;
+  if (!completeness.complete) {
+    gateTitle = `Incomplete PR data (${completeness.truncatedSections.join(", ")}) \u2014 comment /truce to retry`;
+    gateSummary = "PR Truce could not fetch the full review history because one or more GitHub API sections were truncated. Comment `/truce` to retry before relying on this gate.";
+  } else if (currentRound === 0) {
+    gateTitle = "Waiting for initial review";
+    gateSummary = "No human or bot review has been submitted yet.";
+  } else if (gatePassed) {
+    const notes = [];
+    if (unresolvedNeedsTriage.length > 0) {
+      notes.push(`${unresolvedNeedsTriage.length} awaiting confirmation`);
+    }
+    if (unresolvedNonBlocking.length > 0) {
+      notes.push(
+        `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`
+      );
+    }
+    if (deferredThreads.length > 0) {
+      notes.push(`${deferredThreads.length} deferred`);
+    }
+    gateTitle = notes.length > 0 ? `0 blocking left (${notes.join(", ")}) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}`;
+    gateSummary = unresolvedNeedsTriage.length > 0 ? `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.` : "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging.";
+  } else if (breakerBlocksGate && blockingClear) {
+    gateTitle = `Circuit breaker tripped \xB7 Sync needed (${roundLabel})`;
+    gateSummary = "Sync alignment is required to clear the circuit breaker (`fail_on_circuit_breaker` is enabled).";
+  } else {
+    const extra = unresolvedNeedsTriage.length > 0 ? ` \xB7 ${unresolvedNeedsTriage.length} to confirm` : "";
+    gateTitle = `${unresolvedBlocking.length} blocking item(s) left${extra} \xB7 ${roundLabel}`;
+    gateSummary = `Resolve the remaining ${unresolvedBlocking.length} blocking item(s) \u2014 or reply \`/defer\` / \`/non-blocking\` where appropriate.`;
+  }
   const gate = {
     passed: gatePassed,
     checkName: config.gate.check_name,
-    title: gatePassed ? unresolvedNonBlocking.length > 0 || deferredThreads.length > 0 ? `0 blocking left (${[
-      unresolvedNonBlocking.length > 0 ? `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored` : "",
-      deferredThreads.length > 0 ? `${deferredThreads.length} deferred` : ""
-    ].filter(Boolean).join(", ")}) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}` : breakerBlocksGate && blockingClear ? `Circuit breaker tripped \xB7 Sync needed (${roundLabel})` : `${unresolvedBlocking.length} blocking item(s) left \xB7 ${roundLabel}`,
-    summary: gatePassed ? "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging." : `Resolve the remaining ${unresolvedBlocking.length} blocking item(s) \u2014 or reply \`/defer\` / \`/non-blocking\` on items that can move to a follow-up issue.`
+    title: gateTitle,
+    summary: gateSummary
   };
   return {
     prNumber: pr.number,
@@ -8016,12 +8341,18 @@ function evaluateConvergence(pr, config) {
     authorLogin: pr.authorLogin,
     currentRound,
     maxRounds: config.max_rounds,
+    checkedAt,
+    completeness,
     milestones,
     attention,
     classifiedThreads,
     unresolvedBlocking,
+    unresolvedNeedsTriage,
     resolvedBlocking,
+    resolvedThreads,
     unresolvedNonBlocking,
+    deferredThreads,
+    postRoundOneThreads,
     lockedContractItems,
     scopeCreepThreads,
     pingPongThreads,
@@ -8042,32 +8373,73 @@ function formatLocation(ct) {
   const loc = ct.thread.line ? `\`${ct.thread.path}:${ct.thread.line}\`` : `\`${ct.thread.path}\``;
   return ct.url ? `[${loc}](${ct.url})` : loc;
 }
-function formatAttention(state) {
-  const { waitingOn, actors, reason } = state.attention;
-  const mentions = actors.length > 0 ? actors.map((a) => `\`@${a}\``).join(", ") : "unassigned";
+function formatActorList(actors) {
+  return actors.length > 0 ? actors.map((a) => `\`@${a}\``).join(", ") : "**TBD**";
+}
+function formatUtcTimestamp(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+function formatHeaderStatus(state, config) {
+  if (state.attention.waitingOn === "draft") {
+    return "### PR Truce \xB7 Draft";
+  }
+  if (!state.completeness.complete) {
+    return "### PR Truce \xB7 Incomplete data";
+  }
+  if (state.currentRound === 0) {
+    return "### PR Truce \xB7 Waiting for initial review";
+  }
+  const roundText = `Round ${state.currentRound}/${state.maxRounds}`;
+  if (config.circuit_breaker.enabled && state.circuitBreaker.tripped) {
+    return `### PR Truce \xB7 ${roundText} \xB7 Sync recommended`;
+  }
+  if (state.unresolvedBlocking.length > 0) {
+    return `### PR Truce \xB7 ${roundText} \xB7 ${state.unresolvedBlocking.length} blocking left`;
+  }
+  if (state.unresolvedNeedsTriage.length > 0) {
+    return `### PR Truce \xB7 ${roundText} \xB7 ${state.unresolvedNeedsTriage.length} to confirm`;
+  }
+  if (state.attention.waitingOn === "ready") {
+    return `### PR Truce \xB7 ${roundText} \xB7 Ready to merge`;
+  }
+  return `### PR Truce \xB7 ${roundText} \xB7 Waiting on reviewer`;
+}
+function formatNextLine(state) {
+  const { waitingOn, actors, nextActors, reason } = state.attention;
+  const mentions = formatActorList(actors);
   switch (waitingOn) {
     case "draft":
-      return `**Draft** (${mentions})`;
+      return `**Next:** Draft (${mentions}) \u2014 _Mark ready for review when you want reviewers notified_`;
     case "ready":
-      return `**Ready to merge** (${mentions})`;
-    case "author":
-      return `**Waiting on author:** ${mentions} \u2014 _${reason}_`;
+      return `**Next:** Ready to merge (${mentions}) \u2014 _${reason}_`;
+    case "author": {
+      const handoff = nextActors && nextActors.length > 0 ? `; then ${formatActorList(nextActors)} re-reviews` : "";
+      return `**Next:** Waiting on author (${mentions}) \u2014 _${reason}${handoff}_`;
+    }
     case "reviewer":
-      return `**Waiting on reviewer:** ${mentions} \u2014 _${reason}_`;
+      return `**Next:** Waiting on reviewer (${mentions}) \u2014 _${reason}_`;
   }
 }
 function renderDashboard(state, config) {
   const lines = [DASHBOARD_MARKER];
-  const roundText = `Round ${state.currentRound}/${state.maxRounds}`;
-  const statusLabel = state.circuitBreaker.tripped ? "Circuit breaker tripped" : state.gate.passed ? "Gate passing" : `${state.unresolvedBlocking.length} blocking left`;
-  lines.push(`### PR Truce \xB7 ${roundText} \xB7 ${statusLabel}`);
+  lines.push(formatHeaderStatus(state, config));
   lines.push("");
-  lines.push(
-    `${formatAttention(state)}  
-**Gate (\`${state.gate.checkName}\`):** ${state.gate.title}`
-  );
+  const metaLines = [formatNextLine(state)];
+  if (config.mode === "gate") {
+    metaLines.push(`**Gate (\`${state.gate.checkName}\`):** ${state.gate.title}`);
+  }
+  lines.push(metaLines.join("  \n"));
   lines.push("");
-  if (state.circuitBreaker.tripped) {
+  if (!state.completeness.complete) {
+    lines.push("> [!WARNING]");
+    lines.push(
+      `> **Partial PR snapshot** \u2014 truncated section(s): \`${state.completeness.truncatedSections.join(", ")}\`. Some comments or rounds may be missing. Comment \`/truce\` to retry.`
+    );
+    lines.push("");
+  }
+  if (config.circuit_breaker.enabled && state.circuitBreaker.tripped) {
     lines.push("> [!WARNING]");
     lines.push("> **Review circuit breaker tripped \u2014 switch from async comments to sync.**");
     for (const reason of state.circuitBreaker.reasons) {
@@ -8083,55 +8455,71 @@ function renderDashboard(state, config) {
       lines.push(`> 4. Escalation: ${pings}`);
     }
     lines.push("");
-  } else if (state.circuitBreaker.clearedBySync) {
+  } else if (config.circuit_breaker.enabled && state.circuitBreaker.clearedBySync) {
     const noteSuffix = state.circuitBreaker.syncNote ? `: _${state.circuitBreaker.syncNote}_` : "";
     lines.push(`> Circuit breaker cleared via \`/sync-resolved\`${noteSuffix}`);
     lines.push("");
   }
-  if (state.lockedContractItems.length > 0) {
-    const done = state.lockedContractItems.filter((t) => t.thread.isResolved).length;
-    lines.push(
-      `#### Round ${config.lock_contract_round} contract (${done}/${state.lockedContractItems.length})`
-    );
-    for (const item of state.lockedContractItems) {
-      const box = item.thread.isResolved ? "[x]" : "[ ]";
+  if (state.unresolvedBlocking.length > 0) {
+    lines.push(`#### Must fix (${state.unresolvedBlocking.length})`);
+    for (const item of state.unresolvedBlocking) {
       const tag = item.label ? `\`${item.label}\` ` : "";
+      const roundBadge = item.originRound > 1 ? ` _(Round ${item.originRound})_` : "";
       const pingPong = item.isPingPongThread ? ` _(${item.replyCount} replies)_` : "";
-      lines.push(`- ${box} ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}${pingPong}`);
-    }
-    lines.push("");
-  }
-  const laterBlocking = state.unresolvedBlocking.filter((t) => !t.isLockedContractItem);
-  if (laterBlocking.length > 0) {
-    lines.push(`#### Blocking added in Round 2+ (${laterBlocking.length})`);
-    for (const item of laterBlocking) {
-      const tag = item.label ? `\`${item.label}\` ` : "";
-      const creep = item.isScopeCreep ? " _(scope creep \u2014 consider `/defer`)_" : "";
+      const deferNote = item.deferPending ? " _(defer pending \u2014 retry `/defer`)_" : "";
       lines.push(
-        `- [ ] ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound})${creep}`
+        `- [ ] ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}${roundBadge}${pingPong}${deferNote}`
       );
     }
     lines.push("");
   }
-  const nonBlockingCreep = state.scopeCreepThreads.filter((t) => t.severity === "non_blocking");
-  if (nonBlockingCreep.length > 0) {
-    lines.push(`#### New in Round 2+ \u2014 non-blocking scope creep (${nonBlockingCreep.length})`);
-    for (const item of nonBlockingCreep) {
+  if (state.unresolvedNeedsTriage.length > 0) {
+    lines.push(`#### Needs confirmation (${state.unresolvedNeedsTriage.length})`);
+    lines.push(
+      "_Unlabeled review comments \u2014 reply `/blocking` or `/non-blocking` in the thread to confirm._"
+    );
+    for (const item of state.unresolvedNeedsTriage) {
+      const roundBadge = item.originRound > 1 ? ` _(Round ${item.originRound})_` : "";
+      const deferNote = item.deferPending ? " _(defer pending \u2014 retry `/defer`)_" : "";
       lines.push(
-        `- ${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound}) \xB7 reply \`/defer\` to open a follow-up issue`
+        `- [ ] ${formatSummaryText(item)} \u2014 ${formatLocation(item)}${roundBadge}${deferNote}`
       );
     }
+    lines.push("");
+  }
+  if (state.deferredThreads.length > 0) {
+    lines.push(
+      `<details><summary>Deferred to follow-up issues (${state.deferredThreads.length})</summary>`
+    );
+    lines.push("");
+    for (const item of state.deferredThreads) {
+      const issueRef = item.deferredIssueNumber && item.deferredIssueUrl ? ` \u2192 [#${item.deferredIssueNumber}](${item.deferredIssueUrl})` : "";
+      lines.push(`- [x] ${formatSummaryText(item)} \u2014 ${formatLocation(item)}${issueRef}`);
+    }
+    lines.push("");
+    lines.push("</details>");
     lines.push("");
   }
   if (state.unresolvedNonBlocking.length > 0) {
     lines.push(
-      `<details><summary>Non-blocking / nits (${state.unresolvedNonBlocking.length}) \u2014 ignored by gate</summary>`
+      `<details><summary>Non-blocking / nits (${state.unresolvedNonBlocking.length})</summary>`
     );
     lines.push("");
     for (const item of state.unresolvedNonBlocking) {
       const badge = item.isBotOrigin ? "`bot` " : "";
-      const tag = item.label ? `\`${item.label}\` ` : "";
+      const tag = item.label && item.label !== "non-blocking" ? `\`${item.label}\` ` : "";
       lines.push(`- ${badge}${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}`);
+    }
+    lines.push("");
+    lines.push("</details>");
+    lines.push("");
+  }
+  if (state.resolvedThreads.length > 0) {
+    lines.push(`<details><summary>Resolved (${state.resolvedThreads.length})</summary>`);
+    lines.push("");
+    for (const item of state.resolvedThreads) {
+      const tag = item.label && item.label !== "non-blocking" ? `\`${item.label}\` ` : "";
+      lines.push(`- [x] ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}`);
     }
     lines.push("");
     lines.push("</details>");
@@ -8143,14 +8531,21 @@ function renderDashboard(state, config) {
     );
     lines.push("");
   }
+  const completenessNote = state.completeness.complete ? "Data: complete" : `Data: partial (${state.completeness.truncatedSections.join(", ")})`;
+  lines.push(
+    `_Last checked: ${formatUtcTimestamp(state.checkedAt)} \xB7 ${completenessNote} \xB7 Comment \`/truce\` to refresh (resolving a thread alone does not re-trigger GitHub Actions)._`
+  );
+  lines.push("");
   lines.push("<details><summary>Commands</summary>");
   lines.push("");
   lines.push("| Command | Where | Effect |");
   lines.push("| :--- | :--- | :--- |");
-  lines.push("| `/defer [title]` | Review thread reply | Creates a follow-up issue and clears thread from gate |");
+  lines.push("| `/defer [title]` | Review thread reply | Creates a follow-up issue and marks thread deferred once confirmed |");
   lines.push("| `/non-blocking` | Review thread reply | Downgrades thread to non-blocking |");
-  lines.push("| `/blocking` | Review thread reply | Marks thread as mandatory blocking |");
-  lines.push("| `/sync-resolved [note]` | PR comment | Logs sync decision and clears circuit breaker |");
+  lines.push("| `/blocking` | Review thread reply | Marks thread as must-fix blocking |");
+  if (config.circuit_breaker.enabled) {
+    lines.push("| `/sync-resolved [note]` | PR comment | Logs sync decision and clears circuit breaker |");
+  }
   lines.push("| `/truce` | PR comment | Refreshes this status comment |");
   lines.push("");
   lines.push("</details>");
@@ -8185,17 +8580,19 @@ function daysBetween(startIso, endIso) {
 }
 function generateAuditReport(repository, prs, config) {
   const summaries = [];
+  const postRoundOneCandidates = [];
   let totalThreads = 0;
-  let totalScopeCreep = 0;
+  let totalPostRoundOne = 0;
   let totalNonBlocking = 0;
   let totalPingPongThreads = 0;
   let totalAiBotThreads = 0;
   for (const pr of prs) {
     const state = evaluateConvergence(pr, config);
     const totalComments = pr.threads.reduce((sum, t) => sum + t.comments.length, 0);
-    const scopeCreepCount = state.classifiedThreads.filter(
+    const postRoundOneThreads = state.classifiedThreads.filter(
       (t) => t.originRound > config.lock_contract_round
-    ).length;
+    );
+    const postRoundOneCount = postRoundOneThreads.length;
     const nonBlockingCount = state.classifiedThreads.filter(
       (t) => t.severity === "non_blocking"
     ).length;
@@ -8203,8 +8600,18 @@ function generateAuditReport(repository, prs, config) {
       (t) => t.replyCount >= config.max_thread_replies
     ).length;
     const aiBotCount = state.classifiedThreads.filter((t) => t.isBotOrigin).length;
+    for (const t of postRoundOneThreads) {
+      postRoundOneCandidates.push({
+        prNumber: pr.number,
+        path: t.thread.line ? `${t.thread.path}:${t.thread.line}` : t.thread.path,
+        summary: t.summary,
+        url: t.url ?? pr.url,
+        round: t.originRound,
+        prRounds: state.currentRound
+      });
+    }
     totalThreads += state.classifiedThreads.length;
-    totalScopeCreep += scopeCreepCount;
+    totalPostRoundOne += postRoundOneCount;
     totalNonBlocking += nonBlockingCount;
     totalPingPongThreads += pingPongCount;
     totalAiBotThreads += aiBotCount;
@@ -8218,7 +8625,8 @@ function generateAuditReport(repository, prs, config) {
       daysOpen: daysBetween(pr.createdAt, pr.mergedAt ?? pr.closedAt),
       totalThreads: state.classifiedThreads.length,
       totalComments,
-      scopeCreepThreads: scopeCreepCount,
+      postRoundOneThreads: postRoundOneCount,
+      scopeCreepThreads: postRoundOneCount,
       nonBlockingThreads: nonBlockingCount,
       pingPongThreads: pingPongCount,
       aiBotThreads: aiBotCount
@@ -8229,6 +8637,14 @@ function generateAuditReport(repository, prs, config) {
   const avgDays = summaries.length > 0 ? round1(summaries.reduce((a, s) => a + s.daysOpen, 0) / summaries.length) : 0;
   const pingPongPrs = summaries.filter((s) => s.rounds > config.max_rounds);
   const worstOffenders = [...summaries].sort((a, b) => b.rounds - a.rounds || b.totalComments - a.totalComments).slice(0, 5);
+  const samplePostRoundOneThreads = postRoundOneCandidates.sort((a, b) => b.prRounds - a.prRounds || b.round - a.round).slice(0, 5).map(({ prNumber, path, summary, url, round }) => ({
+    prNumber,
+    path,
+    summary,
+    url,
+    round
+  }));
+  const postRoundOnePct = pct(totalPostRoundOne, totalThreads);
   return {
     repository,
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -8242,10 +8658,12 @@ function generateAuditReport(repository, prs, config) {
     pingPongRatePct: pct(pingPongPrs.length, summaries.length),
     averageDaysOpen: avgDays,
     totalThreads,
-    scopeCreepPct: pct(totalScopeCreep, totalThreads),
+    postRoundOnePct,
+    scopeCreepPct: postRoundOnePct,
     nonBlockingPct: pct(totalNonBlocking, totalThreads),
     pingPongThreadPct: pct(totalPingPongThreads, totalThreads),
     aiBotThreadPct: pct(totalAiBotThreads, totalThreads),
+    samplePostRoundOneThreads,
     worstOffenders,
     allPrs: summaries
   };
@@ -8276,7 +8694,7 @@ function renderAuditTerminal(report, useColor = true) {
     `  Avg PR lifetime   : ${c.bold}${report.averageDaysOpen} days${c.reset}   (${report.totalThreads} review threads)`,
     "",
     `${c.bold}Root-Cause Breakdown${c.reset}`,
-    `  Round 2+ new threads  ${c.yellow}${bar(report.scopeCreepPct)}${c.reset}  ${report.scopeCreepPct.toFixed(1).padStart(5)}%`,
+    `  Opened after Round 1  ${c.yellow}${bar(report.postRoundOnePct)}${c.reset}  ${report.postRoundOnePct.toFixed(1).padStart(5)}%`,
     `  Non-blocking / nits   ${c.cyan}${bar(report.nonBlockingPct)}${c.reset}  ${report.nonBlockingPct.toFixed(1).padStart(5)}%`,
     `  4+ reply threads      ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
     `  AI bot threads        ${c.dim}${bar(report.aiBotThreadPct)}${c.reset}  ${report.aiBotThreadPct.toFixed(1).padStart(5)}%`,
@@ -8296,7 +8714,7 @@ function renderAuditTerminal(report, useColor = true) {
     lines.push("");
   }
   lines.push(
-    `${c.dim}Next: run \`npx pr-truce init\` to add PR Truce Gate (cap at ${report.maxRoundsThreshold} rounds) and /defer.${c.reset}`
+    `${c.dim}Next: run \`npx pr-truce init\` to add a minimal PR summary comment (no forced checks by default).${c.reset}`
   );
   lines.push("");
   return lines.join("\n");
@@ -8314,7 +8732,7 @@ function renderAuditMarkdown(report) {
     `| Average review rounds | **${report.averageRounds}** (P50 ${report.medianRounds} \xB7 P90 ${report.p90Rounds} \xB7 Max **${report.maxRoundsObserved}**) |`,
     `| PRs exceeding ${report.maxRoundsThreshold} rounds | **${report.pingPongPrCount} / ${report.prsAnalyzed} (${report.pingPongRatePct}%)** |`,
     `| Average time open | **${report.averageDaysOpen} days** |`,
-    `| Round 2+ new threads | **${report.scopeCreepPct}%** |`,
+    `| Opened after Round 1 | **${report.postRoundOnePct}%** |`,
     `| Non-blocking / nit threads | **${report.nonBlockingPct}%** |`,
     `| 4+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
     `| AI bot review threads | **${report.aiBotThreadPct}%** |`,
@@ -8327,8 +8745,17 @@ function renderAuditMarkdown(report) {
     lines.push("| :--- | :---: | :---: | :---: | :---: |");
     for (const pr of report.worstOffenders) {
       lines.push(
-        `| [#${pr.number} ${pr.title}](${pr.url}) | **${pr.rounds}** | ${pr.daysOpen}d | ${pr.totalComments} | ${pr.scopeCreepThreads} |`
+        `| [#${pr.number} ${pr.title}](${pr.url}) | **${pr.rounds}** | ${pr.daysOpen}d | ${pr.totalComments} | ${pr.postRoundOneThreads} |`
       );
+    }
+    lines.push("");
+  }
+  if (report.samplePostRoundOneThreads.length > 0) {
+    lines.push("## Sample Threads Opened After Round 1");
+    lines.push("");
+    for (const sample of report.samplePostRoundOneThreads) {
+      const ref = sample.url ? `[PR #${sample.prNumber} (\`${sample.path}\`)](${sample.url})` : `PR #${sample.prNumber} (\`${sample.path}\`)`;
+      lines.push(`- ${ref} (Round ${sample.round}): ${sample.summary}`);
     }
     lines.push("");
   }
@@ -8382,7 +8809,7 @@ function renderAuditSvg(report, options = {}) {
   const rateBg = report.pingPongRatePct >= 25 ? palette.redBg : report.pingPongRatePct >= 10 ? palette.amberBg : palette.greenBg;
   const healthLabel = report.pingPongRatePct >= 25 ? "high ping-pong" : report.pingPongRatePct >= 10 ? "moderate looping" : "healthy";
   const breakdownRows = [
-    { label: "Round 2+ new threads", pct: report.scopeCreepPct, color: palette.amber },
+    { label: "Opened after Round 1", pct: report.postRoundOnePct, color: palette.amber },
     { label: "Non-blocking / nits", pct: report.nonBlockingPct, color: palette.barPrimary },
     { label: "4+ reply threads", pct: report.pingPongThreadPct, color: palette.red },
     { label: "AI bot threads", pct: report.aiBotThreadPct, color: palette.barMuted }
@@ -8447,8 +8874,8 @@ function renderAuditSvg(report, options = {}) {
       <text x="408" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.totalThreads} review threads</text>
 
       <rect x="591" y="0" width="185" height="78" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
-      <text x="605" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ROUND 2+</text>
-      <text x="605" y="50" fill="${palette.amber}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.scopeCreepPct}%</text>
+      <text x="605" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">POST-R1 THREADS</text>
+      <text x="605" y="50" fill="${palette.amber}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.postRoundOnePct}%</text>
       <text x="605" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">opened after Round 1</text>
     </g>
 
@@ -8465,67 +8892,69 @@ function renderAuditSvg(report, options = {}) {
 }
 
 // src/core/distill.ts
+var TRUSTED_ASSOCIATIONS = /* @__PURE__ */ new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 var BUILTIN_PATTERNS = [
   {
     id: "tests-coverage",
     category: "Testing",
     title: "Include regression tests for new branches and bug fixes",
     ruleText: "Every bug fix and new behavior branch must include at least one targeted unit or integration test covering the failure/edge case.",
-    keywords: /\b(unit test|integration test|regression test|missing.*test|add.*test|spec|coverage|edge[- ]case test)\b/i
+    keywords: /\b(?:unit tests?|integration tests?|regression tests?|missing\b.*\btests?|add\b.*\btests?|specs?|coverage|edge[- ]case tests?)\b/i
   },
   {
     id: "security-auth",
     category: "Security",
     title: "Enforce authorization checks and sanitize untrusted input",
     ruleText: "Verify authentication and tenant/resource ownership on every endpoint, avoid logging secrets/tokens, and sanitize external inputs.",
-    keywords: /\b(auth|permission|rbac|tenant|secret|token|sanitize|xss|csrf|injection|leak|pii|credential|403)\b/i
+    keywords: /\b(?:auth[a-z]*|permissions?|rbac|tenants?|secrets?|tokens?|sanitiz[a-z]*|xss|csrf|injections?|leaks?|pii|credentials?|403)\b/i
   },
   {
     id: "db-query-perf",
     category: "Performance & Data",
     title: "Avoid N+1 queries, unbounded DB fetches, and unindexed SQL lookups",
     ruleText: "Never run database or network queries inside loops; batch DB queries, apply explicit pagination/limits, and parameterize raw SQL.",
-    keywords: /\b(n\+1|sql|database|db query|unindexed|table scan|select \*|query inside.*loop|db migration|sql injection)\b/i
+    keywords: /(?:\bn\+1\b|\bsql\b|\bdatabases?\b|\bdb quer(?:y|ies)\b|\bunindexed\b|\btable scans?\b|\bselect\s+\*|\bquer(?:y|ies) inside\b.*\bloop\b|\bdb migrations?\b|\bsql injections?\b)/i
   },
   {
     id: "concurrency-race",
     category: "Concurrency",
     title: "Protect shared state, retries, and idempotency keys",
     ruleText: "Ensure async handlers, token refreshes, and resumable/requeued jobs are idempotent, bounded with timeouts/retry caps, and free of race conditions.",
-    keywords: /\b(race condition|concurrent|mutex|idempoten|retry|timeout|backoff|deadlock|requeue|interrupted|resumed)\b/i
+    keywords: /\b(?:race conditions?|concurren[a-z]*|mutex(?:es)?|idempoten[a-z]*|retr(?:y|ies)|timeouts?|backoffs?|deadlocks?|requeues?|interrupted|resumed)\b/i
   },
   {
     id: "logging-observability",
     category: "Observability",
     title: "Use structured logging with contextual IDs instead of raw console prints",
     ruleText: "Use the project's structured logger with request/entity IDs and appropriate log levels; remove stray `console.log` debug statements.",
-    keywords: /\b(structured logger|console\.log|debug print|telemetry|observability|metric leak)\b/i
+    keywords: /\b(?:structured logg(?:er|ing)|console\.log|debug prints?|telemetry|observability|metric leaks?)\b/i
   },
   {
     id: "error-handling",
     category: "Reliability",
     title: "Handle error states and typed error codes explicitly",
     ruleText: "Always handle failure paths explicitly (no silent `catch {}`), propagate typed error codes/messages, and verify upstream non-2xx responses before parsing.",
-    keywords: /\b(unhandled|catch|exception|throw|status code|fallback|try\/catch|500|typed.*error)\b/i
+    keywords: /\b(?:unhandled|catch(?:es)?|exceptions?|throws?|status codes?|fallbacks?|try\/catch|500|typed\b.*\berrors?)\b/i
   },
   {
     id: "null-edge-cases",
     category: "Correctness",
     title: "Guard against null, undefined, and empty inputs at boundaries",
     ruleText: "Validate nullable/optional fields, empty arrays, and missing payloads at module or API boundaries before dereferencing.",
-    keywords: /\b(null|undefined|empty|nil|nan|missing payload|guard against)\b/i
+    keywords: /\b(?:null|undefined|empty|nil|nan|missing payloads?|guard against)\b/i
   },
   {
     id: "api-types-contract",
     category: "Contracts & Types",
     title: "Keep API schemas and TypeScript/type contracts strict",
     ruleText: "Avoid `any` or untyped payloads at API boundaries; validate request/response shapes against shared schemas and avoid breaking existing fields.",
-    keywords: /\b(schema|interface|backward|breaking change|contract|validation|zod|dto)\b/i
+    keywords: /\b(?:schemas?|interfaces?|backward|breaking changes?|contracts?|validations?|zod|dtos?)\b/i
   }
 ];
 function distillRulesFromPrs(repository, prs, options = {}) {
   const minOccurrences = options.minOccurrences ?? 2;
   const includeBots = options.includeBots ?? false;
+  const trustedAuthorsOnly = options.trustedAuthorsOnly ?? true;
   const bucketMap = /* @__PURE__ */ new Map();
   let commentsScanned = 0;
   for (const pr of prs) {
@@ -8535,6 +8964,9 @@ function distillRulesFromPrs(repository, prs, options = {}) {
       if (!root) continue;
       if (root.authorLogin.toLowerCase() === authorLower) continue;
       if (!includeBots && (root.authorIsBot || root.authorLogin.toLowerCase().endsWith("[bot]"))) {
+        continue;
+      }
+      if (trustedAuthorsOnly && root.authorAssociation && !TRUSTED_ASSOCIATIONS.has(root.authorAssociation.toUpperCase())) {
         continue;
       }
       commentsScanned += 1;
@@ -8607,9 +9039,15 @@ function renderReviewMarkdown(report, target = "review-md") {
     lines.push(
       "> When authoring or reviewing PRs in this repo, follow these rules before opening a PR so reviews converge in 1\u20132 rounds."
     );
+    lines.push(
+      "> **Security note:** Review auto-extracted comment excerpts below before committing to agent instruction files."
+    );
   } else if (target === "cursor-rules") {
     lines.push(
       "> Apply these historical PR review lessons automatically when editing code or reviewing diffs in this repository."
+    );
+    lines.push(
+      "> **Security note:** Review auto-extracted comment excerpts below before committing to agent instruction files."
     );
   } else {
     lines.push(
@@ -8654,7 +9092,11 @@ function renderReviewMarkdown(report, target = "review-md") {
 
 // src/core/templates.ts
 function renderWorkflowTemplate(options = {}) {
-  const actionRef = options.actionRef?.trim() || "v0.1.0";
+  const actionRef = options.actionRef?.trim() || "v0.2.0";
+  const mode = options.mode === "gate" ? "gate" : "summary";
+  const enableDefer = Boolean(options.enableDefer);
+  const issuesLine = enableDefer ? "  issues: write" : "  # issues: write   # Uncomment to enable /defer issue creation";
+  const checksLine = mode === "gate" ? "  checks: write" : "  # checks: write   # Uncomment when switching mode to 'gate'";
   return `name: PR Truce
 
 on:
@@ -8670,8 +9112,8 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
-  checks: write
+${issuesLine}
+${checksLine}
 
 concurrency:
   group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number }}
@@ -8690,16 +9132,21 @@ jobs:
 }
 function renderConfigTemplate(options = {}) {
   const maxRounds = options.maxRounds && options.maxRounds >= 1 ? Math.floor(options.maxRounds) : 3;
-  return `# PR Truce Configuration \u2014 End 12-round PR ping-pong
+  const mode = options.mode === "gate" ? "gate" : "summary";
+  return `# PR Truce Configuration
 # Docs: https://github.com/LL333111/pr-truce
+
+# 'summary' only updates the sticky PR review summary (recommended for getting started).
+# Switch to 'gate' once your team wants to enforce the 'PR Truce Gate' branch check.
+mode: ${mode}
 
 max_rounds: ${maxRounds}
 max_thread_replies: 4
 lock_contract_round: 1
 
 classification:
-  # review_state | blocking | non_blocking
-  unlabeled_mode: review_state
+  # triage | review_state | blocking | non_blocking
+  unlabeled_mode: triage
   blocking_prefixes:
     - blocking
     - blocker
@@ -8743,12 +9190,16 @@ ai_bot_policy:
 
 defer:
   enabled: true
+  # Who can confirm /defer: reviewer_or_maintainer | maintainer | anyone
+  allowed_authors: reviewer_or_maintainer
   issue_labels:
     - "pr-truce:deferred"
     - "follow-up"
   resolve_thread: true
 
 circuit_breaker:
+  # Optional: set enabled: true to surface 3-round sync banners and 'needs-sync' labels
+  enabled: false
   label: "needs-sync"
   escalate_to: []
 
@@ -8790,25 +9241,30 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
           }
         }
       }
-      commits(last: 100) {
+      commits(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           commit {
             oid
             committedDate
+            pushedDate
             author { user { login } }
           }
         }
       }
       reviews(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           state
           submittedAt
           body
+          commit { oid }
           author { __typename login }
         }
       }
       reviewThreads(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           path
@@ -8817,25 +9273,147 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
           isResolved
           isOutdated
           comments(first: 50) {
+            pageInfo { hasNextPage endCursor }
             nodes {
               id
               databaseId
               body
               createdAt
               url
+              authorAssociation
               author { __typename login }
               pullRequestReview { state }
             }
           }
         }
       }
-      comments(last: 100) {
+      comments(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           databaseId
           body
           createdAt
           url
+          authorAssociation
+          author { __typename login }
+        }
+      }
+      timelineItems(first: 100, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+        nodes {
+          ... on HeadRefForcePushedEvent {
+            createdAt
+          }
+        }
+      }
+    }
+  }
+}
+`;
+var PR_COMMITS_PAGE_QUERY = `
+query PrTruceCommitsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      commits(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          commit {
+            oid
+            committedDate
+            pushedDate
+            author { user { login } }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+var PR_REVIEWS_PAGE_QUERY = `
+query PrTruceReviewsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          state
+          submittedAt
+          body
+          commit { oid }
+          author { __typename login }
+        }
+      }
+    }
+  }
+}
+`;
+var PR_THREADS_PAGE_QUERY = `
+query PrTruceThreadsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          path
+          line
+          originalLine
+          isResolved
+          isOutdated
+          comments(first: 50) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              databaseId
+              body
+              createdAt
+              url
+              authorAssociation
+              author { __typename login }
+              pullRequestReview { state }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+var THREAD_COMMENTS_PAGE_QUERY = `
+query PrTruceThreadCommentsPage($threadId: ID!, $after: String!) {
+  node(id: $threadId) {
+    ... on PullRequestReviewThread {
+      comments(first: 50, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          databaseId
+          body
+          createdAt
+          url
+          authorAssociation
+          author { __typename login }
+          pullRequestReview { state }
+        }
+      }
+    }
+  }
+}
+`;
+var PR_ISSUE_COMMENTS_PAGE_QUERY = `
+query PrTruceIssueCommentsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      comments(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          databaseId
+          body
+          createdAt
+          url
+          authorAssociation
           author { __typename login }
         }
       }
@@ -8865,6 +9443,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
             commit {
               oid
               committedDate
+              pushedDate
               author { user { login } }
             }
           }
@@ -8875,6 +9454,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
             state
             submittedAt
             body
+            commit { oid }
             author { __typename login }
           }
         }
@@ -8892,6 +9472,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
                 body
                 createdAt
                 url
+                authorAssociation
                 author { __typename login }
                 pullRequestReview { state }
               }
@@ -8904,6 +9485,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
             body
             createdAt
             url
+            authorAssociation
             author { __typename login }
           }
         }
@@ -8919,10 +9501,33 @@ mutation ResolveThread($threadId: ID!) {
   }
 }
 `;
+function mapThreadComment(cm, fallbackDate) {
+  return {
+    id: cm.databaseId ? String(cm.databaseId) : cm.id,
+    authorLogin: cm.author?.login ?? "ghost",
+    authorIsBot: cm.author?.__typename === "Bot",
+    authorAssociation: typeof cm.authorAssociation === "string" ? cm.authorAssociation : void 0,
+    body: cm.body ?? "",
+    createdAt: cm.createdAt ?? fallbackDate,
+    url: cm.url,
+    reviewState: cm.pullRequestReview?.state
+  };
+}
+function mapReviewThread(t, fallbackDate) {
+  return {
+    id: t.id,
+    path: t.path ?? "(unknown)",
+    line: t.line ?? t.originalLine ?? null,
+    isResolved: Boolean(t.isResolved),
+    isOutdated: Boolean(t.isOutdated),
+    comments: (t.comments?.nodes ?? []).map((cm) => mapThreadComment(cm, fallbackDate))
+  };
+}
 function mapGraphQlPr(owner, repo, node) {
   const commits = (node.commits?.nodes ?? []).map((c) => ({
     sha: c.commit?.oid ?? "",
     committedAt: c.commit?.committedDate ?? node.createdAt,
+    pushedAt: c.commit?.pushedDate ?? void 0,
     authorLogin: c.commit?.author?.user?.login ?? void 0
   }));
   const reviews = (node.reviews?.nodes ?? []).map((r) => ({
@@ -8931,32 +9536,22 @@ function mapGraphQlPr(owner, repo, node) {
     authorIsBot: r.author?.__typename === "Bot",
     state: r.state ?? "COMMENTED",
     submittedAt: r.submittedAt ?? node.createdAt,
-    body: r.body ?? ""
+    body: r.body ?? "",
+    commitOid: r.commit?.oid ?? void 0
   }));
-  const threads = (node.reviewThreads?.nodes ?? []).map((t) => ({
-    id: t.id,
-    path: t.path ?? "(unknown)",
-    line: t.line ?? t.originalLine ?? null,
-    isResolved: Boolean(t.isResolved),
-    isOutdated: Boolean(t.isOutdated),
-    comments: (t.comments?.nodes ?? []).map((cm) => ({
-      id: cm.databaseId ? String(cm.databaseId) : cm.id,
-      authorLogin: cm.author?.login ?? "ghost",
-      authorIsBot: cm.author?.__typename === "Bot",
-      body: cm.body ?? "",
-      createdAt: cm.createdAt ?? node.createdAt,
-      url: cm.url,
-      reviewState: cm.pullRequestReview?.state
-    }))
-  }));
+  const threads = (node.reviewThreads?.nodes ?? []).map(
+    (t) => mapReviewThread(t, node.createdAt)
+  );
   const issueComments = (node.comments?.nodes ?? []).map((cm) => ({
     id: cm.databaseId ? String(cm.databaseId) : cm.id,
     authorLogin: cm.author?.login ?? "ghost",
     authorIsBot: cm.author?.__typename === "Bot",
+    authorAssociation: typeof cm.authorAssociation === "string" ? cm.authorAssociation : void 0,
     body: cm.body ?? "",
     createdAt: cm.createdAt ?? node.createdAt,
     url: cm.url
   }));
+  const pushEvents = (node.timelineItems?.nodes ?? []).map((item) => item?.createdAt).filter((v) => typeof v === "string" && v.length > 0);
   const requestedReviewers = (node.reviewRequests?.nodes ?? []).map((rr) => rr.requestedReviewer?.login ?? rr.requestedReviewer?.slug).filter((v) => typeof v === "string" && v.length > 0);
   return {
     owner,
@@ -8981,7 +9576,8 @@ function mapGraphQlPr(owner, repo, node) {
     commits,
     reviews,
     threads,
-    issueComments
+    issueComments,
+    pushEvents: pushEvents.length > 0 ? pushEvents : void 0
   };
 }
 var GitHubClient = class {
@@ -9000,7 +9596,7 @@ var GitHubClient = class {
     const h = {
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
-      "User-Agent": "pr-truce/0.1.0",
+      "User-Agent": "pr-truce/0.2.0",
       "X-GitHub-Api-Version": "2022-11-28"
     };
     if (this.token) {
@@ -9045,14 +9641,171 @@ var GitHubClient = class {
     if (res.status === 204) return void 0;
     return await res.json();
   }
+  async fetchFileContent(owner, repo, filePath, ref) {
+    const cleanPath = filePath.replace(/^\/+/, "");
+    const encodedPath = cleanPath.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+    const query = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+    const res = await fetch(`${this.apiUrl}/repos/${owner}/${repo}/contents/${encodedPath}${query}`, {
+      method: "GET",
+      headers: this.headers()
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(
+        `GitHub REST GET /repos/${owner}/${repo}/contents/${encodedPath} failed (${res.status}): ${text.slice(0, 300)}`
+      );
+    }
+    const json = await res.json();
+    if (json.type && json.type !== "file") return null;
+    if (typeof json.content !== "string") return null;
+    if (json.encoding === "base64") {
+      return Buffer.from(json.content.replace(/\n/g, ""), "base64").toString("utf8");
+    }
+    return json.content;
+  }
+  /* eslint-disable @typescript-eslint/no-explicit-any */
   async fetchPullRequestSnapshot(owner, repo, prNumber) {
     const data = await this.graphql(PR_SNAPSHOT_QUERY, { owner, repo, number: prNumber });
-    const pr = data.repository?.pullRequest;
-    if (!pr) {
+    const prNode = data.repository?.pullRequest;
+    if (!prNode) {
       throw new Error(`Pull request #${prNumber} not found in ${owner}/${repo}`);
     }
-    return mapGraphQlPr(owner, repo, pr);
+    const snapshot = mapGraphQlPr(owner, repo, prNode);
+    const truncatedSections = /* @__PURE__ */ new Set();
+    const MAX_PR_PAGES = 10;
+    const MAX_THREAD_COMMENT_PAGES = 5;
+    let commitsPage = prNode.commits?.pageInfo;
+    for (let p = 0; p < MAX_PR_PAGES && commitsPage?.hasNextPage && commitsPage.endCursor; p += 1) {
+      try {
+        const res = await this.graphql(PR_COMMITS_PAGE_QUERY, { owner, repo, number: prNumber, after: commitsPage.endCursor });
+        const conn = res.repository?.pullRequest?.commits;
+        if (!conn) break;
+        for (const c of conn.nodes ?? []) {
+          snapshot.commits.push({
+            sha: c.commit?.oid ?? "",
+            committedAt: c.commit?.committedDate ?? snapshot.createdAt,
+            pushedAt: c.commit?.pushedDate ?? void 0,
+            authorLogin: c.commit?.author?.user?.login ?? void 0
+          });
+        }
+        commitsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("commits");
+        commitsPage = void 0;
+        break;
+      }
+    }
+    if (commitsPage?.hasNextPage) truncatedSections.add("commits");
+    let reviewsPage = prNode.reviews?.pageInfo;
+    for (let p = 0; p < MAX_PR_PAGES && reviewsPage?.hasNextPage && reviewsPage.endCursor; p += 1) {
+      try {
+        const res = await this.graphql(PR_REVIEWS_PAGE_QUERY, { owner, repo, number: prNumber, after: reviewsPage.endCursor });
+        const conn = res.repository?.pullRequest?.reviews;
+        if (!conn) break;
+        for (const r of conn.nodes ?? []) {
+          snapshot.reviews.push({
+            id: r.id,
+            authorLogin: r.author?.login ?? "ghost",
+            authorIsBot: r.author?.__typename === "Bot",
+            state: r.state ?? "COMMENTED",
+            submittedAt: r.submittedAt ?? snapshot.createdAt,
+            body: r.body ?? "",
+            commitOid: r.commit?.oid ?? void 0
+          });
+        }
+        reviewsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("reviews");
+        reviewsPage = void 0;
+        break;
+      }
+    }
+    if (reviewsPage?.hasNextPage) truncatedSections.add("reviews");
+    const threadCommentPages = /* @__PURE__ */ new Map();
+    for (const rawThread of prNode.reviewThreads?.nodes ?? []) {
+      if (rawThread?.id && rawThread.comments?.pageInfo?.hasNextPage) {
+        threadCommentPages.set(rawThread.id, rawThread.comments.pageInfo);
+      }
+    }
+    let threadsPage = prNode.reviewThreads?.pageInfo;
+    for (let p = 0; p < MAX_PR_PAGES && threadsPage?.hasNextPage && threadsPage.endCursor; p += 1) {
+      try {
+        const res = await this.graphql(PR_THREADS_PAGE_QUERY, { owner, repo, number: prNumber, after: threadsPage.endCursor });
+        const conn = res.repository?.pullRequest?.reviewThreads;
+        if (!conn) break;
+        for (const rawThread of conn.nodes ?? []) {
+          snapshot.threads.push(mapReviewThread(rawThread, snapshot.createdAt));
+          if (rawThread?.id && rawThread.comments?.pageInfo?.hasNextPage) {
+            threadCommentPages.set(rawThread.id, rawThread.comments.pageInfo);
+          }
+        }
+        threadsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("reviewThreads");
+        threadsPage = void 0;
+        break;
+      }
+    }
+    if (threadsPage?.hasNextPage) truncatedSections.add("reviewThreads");
+    for (const thread of snapshot.threads) {
+      let cPage = threadCommentPages.get(thread.id);
+      for (let p = 0; p < MAX_THREAD_COMMENT_PAGES && cPage?.hasNextPage && cPage.endCursor; p += 1) {
+        try {
+          const res = await this.graphql(THREAD_COMMENTS_PAGE_QUERY, { threadId: thread.id, after: cPage.endCursor });
+          const conn = res.node?.comments;
+          if (!conn) break;
+          for (const cm of conn.nodes ?? []) {
+            thread.comments.push(mapThreadComment(cm, snapshot.createdAt));
+          }
+          cPage = conn.pageInfo;
+        } catch {
+          truncatedSections.add("threadComments");
+          cPage = void 0;
+          break;
+        }
+      }
+      if (cPage?.hasNextPage) truncatedSections.add("threadComments");
+    }
+    let issueCommentsPage = prNode.comments?.pageInfo;
+    for (let p = 0; p < MAX_PR_PAGES && issueCommentsPage?.hasNextPage && issueCommentsPage.endCursor; p += 1) {
+      try {
+        const res = await this.graphql(PR_ISSUE_COMMENTS_PAGE_QUERY, {
+          owner,
+          repo,
+          number: prNumber,
+          after: issueCommentsPage.endCursor
+        });
+        const conn = res.repository?.pullRequest?.comments;
+        if (!conn) break;
+        for (const cm of conn.nodes ?? []) {
+          snapshot.issueComments.push({
+            id: cm.databaseId ? String(cm.databaseId) : cm.id,
+            authorLogin: cm.author?.login ?? "ghost",
+            authorIsBot: cm.author?.__typename === "Bot",
+            authorAssociation: typeof cm.authorAssociation === "string" ? cm.authorAssociation : void 0,
+            body: cm.body ?? "",
+            createdAt: cm.createdAt ?? snapshot.createdAt,
+            url: cm.url
+          });
+        }
+        issueCommentsPage = conn.pageInfo;
+      } catch {
+        truncatedSections.add("issueComments");
+        issueCommentsPage = void 0;
+        break;
+      }
+    }
+    if (issueCommentsPage?.hasNextPage) truncatedSections.add("issueComments");
+    const sections = Array.from(truncatedSections);
+    snapshot.fetchedAt = (/* @__PURE__ */ new Date()).toISOString();
+    snapshot.completeness = {
+      complete: sections.length === 0,
+      truncatedSections: sections
+    };
+    return snapshot;
   }
+  /* eslint-enable @typescript-eslint/no-explicit-any */
   async fetchRecentPullRequests(owner, repo, limit = 30) {
     if (this.token) {
       const results = [];
@@ -9157,16 +9910,22 @@ var GitHubClient = class {
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
   async upsertStickyDashboard(owner, repo, prNumber, body, marker) {
-    const comments = await this.rest(
-      "GET",
-      `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100`
-    );
-    const existing = comments.find((c) => c.body?.includes(marker));
-    if (existing) {
-      await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
-        body
-      });
-      return { id: existing.id, updated: true };
+    const MAX_COMMENT_PAGES = 15;
+    for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
+      const comments = await this.rest(
+        "GET",
+        `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`
+      );
+      const existing = comments.find((c) => c.body?.includes(marker));
+      if (existing) {
+        await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
+          body
+        });
+        return { id: existing.id, updated: true };
+      }
+      if (comments.length < 100) {
+        break;
+      }
     }
     const created = await this.rest(
       "POST",
@@ -9636,6 +10395,14 @@ function buildDemoPullRequests() {
 }
 
 // src/cli/index.ts
+function writeOutFile(outFile, content, force) {
+  const absPath = resolve(outFile);
+  if (existsSync(absPath) && !force) {
+    throw new Error(`Refusing to overwrite existing file '${outFile}'. Pass --force to overwrite.`);
+  }
+  mkdirSync(dirname(absPath), { recursive: true });
+  writeFileSync(absPath, content, "utf8");
+}
 function printHelp() {
   console.log(`
 pr-truce \u2014 cap pull request reviews at 3 rounds
@@ -9648,10 +10415,11 @@ Usage:
 
 Audit Options:
   --limit <n>          Number of recent PRs to analyze (default: 30)
-  --max-rounds <n>     Ping-pong threshold in rounds (default: 3)
+  --max-rounds <n>     Ping-pong threshold in rounds (default: repo config or 3)
   --format <type>      Output format: terminal | markdown | svg | json (default: terminal)
   --theme <mode>       SVG card theme: dark | light (default: dark)
   --out <file>         Save report to a file
+  --force              Overwrite existing output file
   --no-color           Disable ANSI colors in terminal output
 
 Distill Options:
@@ -9659,18 +10427,23 @@ Distill Options:
   --min-occurrences <n> Minimum times a pattern must appear (default: 2)
   --target <format>    Target format: review-md | claude-md | cursor-rules (default: review-md)
   --include-bots       Include AI/bot comments when distilling rules
+  --include-external   Include comments from non-member/external commenters
   --out <file>         Write generated rules file to disk
+  --force              Overwrite existing output file
 
 Init Options:
   --dir <path>         Target repository directory (default: current directory)
+  --mode <mode>        Action mode: summary | gate (default: summary)
+  --defer              Also grant issues:write in workflow for /defer issue creation
   --max-rounds <n>     Circuit breaker threshold in rounds (default: 3)
-  --ref <tag>          GitHub Action version tag (default: v0.1.0)
+  --ref <tag>          GitHub Action version tag (default: v0.2.0)
   --force              Overwrite existing workflow/config files
 
 Demo Options:
   --format <type>      terminal | svg (default: terminal)
   --theme <mode>       dark | light (for --format svg)
   --out <file>         Save demo SVG output to a file
+  --force              Overwrite existing output file
   --no-color           Disable ANSI colors in terminal output
 
 Auth:
@@ -9733,11 +10506,13 @@ function parseRepoSlug(slug) {
 async function runAudit(target, flags) {
   const { owner, repo } = parseRepoSlug(target);
   const limit = Number.parseInt(String(flags.limit ?? "30"), 10) || 30;
-  const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
+  const maxRoundsFlag = flags["max-rounds"];
+  const explicitMaxRounds = typeof maxRoundsFlag === "string" ? Number.parseInt(maxRoundsFlag, 10) : void 0;
   const format = String(flags.format ?? "terminal").toLowerCase();
   const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const outFile = typeof flags.out === "string" ? flags.out : void 0;
+  const force = flags.force === true;
   const token = resolveToken();
   if (!token) {
     console.error(
@@ -9746,8 +10521,14 @@ async function runAudit(target, flags) {
   }
   const client = new GitHubClient({ token });
   console.error(`Auditing up to ${limit} recent PRs in ${owner}/${repo}...`);
-  const prs = await client.fetchRecentPullRequests(owner, repo, limit);
-  const config = mergeConfig({ max_rounds: maxRounds });
+  const [prs, repoConfigRaw] = await Promise.all([
+    client.fetchRecentPullRequests(owner, repo, limit),
+    client.fetchFileContent(owner, repo, ".github/pr-truce.yml").catch(() => null)
+  ]);
+  let config = repoConfigRaw ? parseConfigYaml(repoConfigRaw) : mergeConfig();
+  if (explicitMaxRounds && Number.isFinite(explicitMaxRounds) && explicitMaxRounds >= 1) {
+    config = { ...config, max_rounds: explicitMaxRounds };
+  }
   const report = generateAuditReport(`${owner}/${repo}`, prs, config);
   let output;
   if (format === "markdown" || format === "md") {
@@ -9760,8 +10541,7 @@ async function runAudit(target, flags) {
     output = renderAuditTerminal(report, useColor);
   }
   if (outFile) {
-    mkdirSync(dirname(resolve(outFile)), { recursive: true });
-    writeFileSync(outFile, output, "utf8");
+    writeOutFile(outFile, output, force);
     console.error(`Saved audit report to ${outFile}`);
   } else {
     console.log(output);
@@ -9780,17 +10560,22 @@ async function runDistill(target, flags) {
   const limit = Number.parseInt(String(flags.limit ?? "50"), 10) || 50;
   const minOccurrences = Number.parseInt(String(flags["min-occurrences"] ?? "2"), 10) || 2;
   const includeBots = flags["include-bots"] === true;
+  const trustedAuthorsOnly = flags["include-external"] !== true;
   const distillTarget = parseDistillTarget(flags.target);
   const outFile = typeof flags.out === "string" ? flags.out : void 0;
+  const force = flags.force === true;
   const token = resolveToken();
   const client = new GitHubClient({ token });
   console.error(`Scanning up to ${limit} recent PRs in ${owner}/${repo} for recurring review rules...`);
   const prs = await client.fetchRecentPullRequests(owner, repo, limit);
-  const report = distillRulesFromPrs(`${owner}/${repo}`, prs, { minOccurrences, includeBots });
+  const report = distillRulesFromPrs(`${owner}/${repo}`, prs, {
+    minOccurrences,
+    includeBots,
+    trustedAuthorsOnly
+  });
   const markdown = renderReviewMarkdown(report, distillTarget);
   if (outFile) {
-    mkdirSync(dirname(resolve(outFile)), { recursive: true });
-    writeFileSync(outFile, markdown, "utf8");
+    writeOutFile(outFile, markdown, force);
     console.error(`Distilled ${report.rules.length} recurring rule(s) into ${outFile}`);
   } else {
     console.log(markdown);
@@ -9799,16 +10584,18 @@ async function runDistill(target, flags) {
 function runInit(flags) {
   const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
   const maxRounds = Number.parseInt(String(flags["max-rounds"] ?? "3"), 10) || 3;
-  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.1.0";
+  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.2.0";
+  const mode = String(flags.mode ?? "summary").toLowerCase() === "gate" ? "gate" : "summary";
+  const enableDefer = flags.defer === true;
   const force = flags.force === true;
   const files = [
     {
       relPath: ".github/workflows/pr-truce.yml",
-      content: renderWorkflowTemplate({ actionRef, maxRounds })
+      content: renderWorkflowTemplate({ actionRef, maxRounds, mode, enableDefer })
     },
     {
       relPath: ".github/pr-truce.yml",
-      content: renderConfigTemplate({ actionRef, maxRounds })
+      content: renderConfigTemplate({ actionRef, maxRounds, mode, enableDefer })
     }
   ];
   let written = 0;
@@ -9825,19 +10612,27 @@ function runInit(flags) {
   }
   console.log("");
   if (written > 0) {
-    console.log("Initialized pr-truce. Next steps:");
+    console.log(`Initialized pr-truce (mode: ${mode}). Next steps:`);
   } else {
     console.log("pr-truce files already present. Next steps:");
   }
   console.log("  1. Commit and push .github/workflows/pr-truce.yml and .github/pr-truce.yml.");
-  console.log(
-    "  2. In GitHub Settings -> Branches -> Branch protection rules, require status check `PR Truce Gate`."
-  );
+  console.log("  2. Comment `/truce` on any open PR to see your first review summary immediately.");
+  if (mode === "summary") {
+    console.log(
+      "  3. Optional later: uncomment `issues: write` for `/defer`, or set `mode: gate` + require `PR Truce Gate`."
+    );
+  } else {
+    console.log(
+      "  3. In GitHub Settings -> Branches -> Branch protection rules, require status check `PR Truce Gate`."
+    );
+  }
 }
 function runDemo(flags) {
   const format = String(flags.format ?? "terminal").toLowerCase();
   const theme = String(flags.theme ?? "dark").toLowerCase() === "light" ? "light" : "dark";
   const outFile = typeof flags.out === "string" ? flags.out : void 0;
+  const force = flags.force === true;
   const useColor = flags["no-color"] !== true && Boolean(process.stdout.isTTY);
   const prs = buildDemoPullRequests();
   const config = DEFAULT_CONFIG;
@@ -9845,8 +10640,7 @@ function runDemo(flags) {
   if (format === "svg") {
     const svg = renderAuditSvg(auditReport, { theme });
     if (outFile) {
-      mkdirSync(dirname(resolve(outFile)), { recursive: true });
-      writeFileSync(outFile, svg, "utf8");
+      writeOutFile(outFile, svg, force);
       console.error(`Saved demo audit SVG card to ${outFile}`);
     } else {
       console.log(svg);
@@ -9857,7 +10651,7 @@ function runDemo(flags) {
   const pr412 = prs[0];
   const state = evaluateConvergence(pr412, config);
   console.log("\u2500".repeat(72));
-  console.log("Sample PR Status Comment (PR #412 \u2014 Circuit breaker tripped)");
+  console.log("Sample PR Status Comment (PR #412 \u2014 Must-fix summary)");
   console.log("\u2500".repeat(72));
   console.log(renderDashboard(state, config));
   const distilled = distillRulesFromPrs("acme/payments-api", prs, { minOccurrences: 2 });

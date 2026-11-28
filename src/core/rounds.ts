@@ -5,7 +5,7 @@ import type {
   RoundMilestone,
   TruceConfig,
 } from "./types.js";
-import { isKnownBot } from "./classifier.js";
+import { isBotAccount, isKnownBot } from "./classifier.js";
 
 function toMs(iso: string): number {
   const ms = Date.parse(iso);
@@ -17,16 +17,30 @@ interface TimelineFeedbackEvent {
   at: string;
   ms: number;
   authorLogin: string;
-  isBot: boolean;
-  isRequestChanges: boolean;
+  commitOid?: string;
+}
+
+function buildPushTimestamps(pr: PullRequestSnapshot): Array<{ at: string; ms: number }> {
+  const entries: Array<{ at: string; ms: number }> = [];
+  for (const c of pr.commits) {
+    const at = c.pushedAt ?? c.committedAt;
+    entries.push({ at, ms: toMs(at) });
+  }
+  for (const at of pr.pushEvents ?? []) {
+    entries.push({ at, ms: toMs(at) });
+  }
+  entries.sort((a, b) => a.ms - b.ms);
+  return entries;
 }
 
 /**
- * Computes review rounds from the PR's chronological timeline.
+ * Computes human review rounds from the PR's chronological timeline.
  *
- * A review round starts when a non-author reviewer submits feedback (a review or review thread).
- * A NEW round begins only after the author pushes at least one commit after the previous round's
- * feedback AND a reviewer responds with new feedback (or another review submission).
+ * A review round starts when a non-author human reviewer submits feedback.
+ * Bot reviews/threads are excluded from inflating human review rounds.
+ * A NEW round begins after a push/force-push occurs between rounds OR when a reviewer
+ * submits feedback against a different commit OID than the previous round (protecting
+ * round counts against rebase + force-push).
  */
 export function computeRoundMilestones(
   pr: PullRequestSnapshot,
@@ -34,15 +48,15 @@ export function computeRoundMilestones(
 ): RoundMilestone[] {
   const authorLower = pr.authorLogin.toLowerCase();
 
-  // Gather substantive reviewer feedback events (reviews + root thread comments from non-authors)
   const feedbackEvents: TimelineFeedbackEvent[] = [];
 
   for (const review of pr.reviews) {
     if (review.authorLogin.toLowerCase() === authorLower) continue;
     if (review.state === "PENDING" || review.state === "DISMISSED") continue;
-    const isBot = isKnownBot(review.authorLogin, review.authorIsBot, config);
-    // Ignore pure bot "COMMENTED" summary posts with no inline threads unless changes requested
-    if (isBot && review.state === "COMMENTED" && config.ai_bot_policy.enabled) {
+    if (
+      isBotAccount(review.authorLogin, review.authorIsBot) ||
+      isKnownBot(review.authorLogin, review.authorIsBot, config)
+    ) {
       continue;
     }
     feedbackEvents.push({
@@ -50,17 +64,21 @@ export function computeRoundMilestones(
       at: review.submittedAt,
       ms: toMs(review.submittedAt),
       authorLogin: review.authorLogin,
-      isBot,
-      isRequestChanges: review.state === "CHANGES_REQUESTED",
+      commitOid: review.commitOid,
     });
   }
 
-  // Also include inline thread root comments (in case a review didn't show up in reviews list)
+  // Also include inline human thread root comments (in case a review didn't show up in reviews list)
   for (const thread of pr.threads) {
     const root = thread.comments[0];
     if (!root) continue;
     if (root.authorLogin.toLowerCase() === authorLower) continue;
-    const isBot = isKnownBot(root.authorLogin, root.authorIsBot, config);
+    if (
+      isBotAccount(root.authorLogin, root.authorIsBot) ||
+      isKnownBot(root.authorLogin, root.authorIsBot, config)
+    ) {
+      continue;
+    }
     const ms = toMs(root.createdAt);
     // Deduplicate against review submitted within 10s by same author
     const nearExisting = feedbackEvents.some(
@@ -74,21 +92,18 @@ export function computeRoundMilestones(
         at: root.createdAt,
         ms,
         authorLogin: root.authorLogin,
-        isBot,
-        isRequestChanges: root.reviewState === "CHANGES_REQUESTED",
       });
     }
   }
 
   feedbackEvents.sort((a, b) => a.ms - b.ms);
 
-  const commits = [...pr.commits]
-    .map((c) => ({ ...c, ms: toMs(c.committedAt) }))
-    .sort((a, b) => a.ms - b.ms);
+  const pushes = buildPushTimestamps(pr);
 
   const milestones: RoundMilestone[] = [];
   let lastRoundStartedMs = -1;
   let lastPushAfterRoundMs = -1;
+  let lastRoundCommitOid: string | undefined;
 
   for (const fb of feedbackEvents) {
     if (milestones.length === 0) {
@@ -99,17 +114,25 @@ export function computeRoundMilestones(
         reviewerLogin: fb.authorLogin,
       });
       lastRoundStartedMs = fb.ms;
+      lastRoundCommitOid = fb.commitOid;
       continue;
     }
 
-    // Check if the author pushed any commit strictly after the start of the previous round and before this feedback
-    const pushBetween = commits.find((c) => c.ms > lastRoundStartedMs && c.ms < fb.ms);
-    if (pushBetween && pushBetween.ms > lastPushAfterRoundMs) {
+    // Check if the author pushed/force-pushed strictly after the previous round and before this feedback
+    const pushBetween = pushes.find((p) => p.ms > lastRoundStartedMs && p.ms < fb.ms);
+    const hasDistinctPush = Boolean(pushBetween && pushBetween.ms > lastPushAfterRoundMs);
+    const hasDistinctCommitOid = Boolean(
+      lastRoundCommitOid && fb.commitOid && fb.commitOid !== lastRoundCommitOid,
+    );
+
+    if (hasDistinctPush || hasDistinctCommitOid) {
       const prev = milestones[milestones.length - 1];
-      if (prev && !prev.authorPushAfterAt) {
-        prev.authorPushAfterAt = pushBetween.committedAt;
+      if (prev && !prev.authorPushAfterAt && pushBetween) {
+        prev.authorPushAfterAt = pushBetween.at;
       }
-      lastPushAfterRoundMs = pushBetween.ms;
+      if (pushBetween) {
+        lastPushAfterRoundMs = pushBetween.ms;
+      }
       milestones.push({
         round: milestones.length + 1,
         startedAt: fb.at,
@@ -117,6 +140,11 @@ export function computeRoundMilestones(
         reviewerLogin: fb.authorLogin,
       });
       lastRoundStartedMs = fb.ms;
+      if (fb.commitOid) {
+        lastRoundCommitOid = fb.commitOid;
+      }
+    } else if (!lastRoundCommitOid && fb.commitOid) {
+      lastRoundCommitOid = fb.commitOid;
     }
   }
 
@@ -124,9 +152,9 @@ export function computeRoundMilestones(
   if (milestones.length > 0) {
     const last = milestones[milestones.length - 1]!;
     const lastMs = toMs(last.startedAt);
-    const laterPush = commits.find((c) => c.ms > lastMs);
+    const laterPush = pushes.find((p) => p.ms > lastMs);
     if (laterPush) {
-      last.authorPushAfterAt = laterPush.committedAt;
+      last.authorPushAfterAt = laterPush.at;
     }
   }
 
@@ -163,6 +191,7 @@ export function computeAttentionState(
   milestones: RoundMilestone[],
   unresolvedBlocking: ClassifiedThread[],
   config: TruceConfig,
+  unresolvedNeedsTriage: ClassifiedThread[] = [],
 ): AttentionState {
   if (pr.isDraft) {
     return {
@@ -174,20 +203,32 @@ export function computeAttentionState(
 
   const authorLower = pr.authorLogin.toLowerCase();
 
-  // Check if all blocking items are clear and at least one human reviewer approved
-  const latestReviewByReviewer = new Map<string, { state: string; at: number }>();
+  // Track latest decisive review state (APPROVED / CHANGES_REQUESTED) per human reviewer
+  // separately from general participation so COMMENTED thread replies never overwrite an approval
+  // or a request-changes verdict.
+  const latestDecisionByReviewer = new Map<string, { state: "APPROVED" | "CHANGES_REQUESTED"; at: number }>();
+  const humanReviewersSet = new Set<string>();
   for (const r of pr.reviews) {
     if (r.authorLogin.toLowerCase() === authorLower) continue;
-    if (isKnownBot(r.authorLogin, r.authorIsBot, config)) continue;
+    if (
+      isBotAccount(r.authorLogin, r.authorIsBot) ||
+      isKnownBot(r.authorLogin, r.authorIsBot, config)
+    ) {
+      continue;
+    }
     if (r.state === "PENDING" || r.state === "DISMISSED") continue;
-    const ms = toMs(r.submittedAt);
-    const prev = latestReviewByReviewer.get(r.authorLogin);
-    if (!prev || ms >= prev.at) {
-      latestReviewByReviewer.set(r.authorLogin, { state: r.state, at: ms });
+    humanReviewersSet.add(r.authorLogin);
+
+    if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") {
+      const ms = toMs(r.submittedAt);
+      const prev = latestDecisionByReviewer.get(r.authorLogin);
+      if (!prev || ms >= prev.at) {
+        latestDecisionByReviewer.set(r.authorLogin, { state: r.state, at: ms });
+      }
     }
   }
 
-  const humanReviewers = Array.from(latestReviewByReviewer.keys());
+  const humanReviewers = Array.from(humanReviewersSet);
   const requestedReviewers = pr.requestedReviewers.filter(
     (r) => r.toLowerCase() !== authorLower,
   );
@@ -198,15 +239,20 @@ export function computeAttentionState(
         ? humanReviewers
         : [];
 
-  const hasHumanApproval = Array.from(latestReviewByReviewer.values()).some(
+  const hasHumanApproval = Array.from(latestDecisionByReviewer.values()).some(
     (r) => r.state === "APPROVED",
   );
-  const hasActiveRequestChanges = Array.from(latestReviewByReviewer.values()).some(
+  const hasActiveRequestChanges = Array.from(latestDecisionByReviewer.values()).some(
     (r) => r.state === "CHANGES_REQUESTED",
   );
 
-  // Ready to merge if approved, no unresolved blocking threads, no active REQUEST_CHANGES
-  if (hasHumanApproval && unresolvedBlocking.length === 0 && !hasActiveRequestChanges) {
+  // Ready to merge if approved, no unresolved blocking or triage threads, no active REQUEST_CHANGES
+  if (
+    hasHumanApproval &&
+    unresolvedBlocking.length === 0 &&
+    unresolvedNeedsTriage.length === 0 &&
+    !hasActiveRequestChanges
+  ) {
     return {
       waitingOn: "ready",
       actors: [pr.authorLogin],
@@ -228,18 +274,22 @@ export function computeAttentionState(
 
   const lastMilestone = milestones[milestones.length - 1]!;
   const lastFeedbackMs = toMs(lastMilestone.startedAt);
-  const latestCommitMs = pr.commits.reduce((max, c) => Math.max(max, toMs(c.committedAt)), 0);
+  const latestCommitMs = Math.max(
+    pr.commits.reduce((max, c) => Math.max(max, toMs(c.pushedAt ?? c.committedAt)), 0),
+    (pr.pushEvents ?? []).reduce((max, at) => Math.max(max, toMs(at)), 0),
+  );
+  const actionable = [...unresolvedBlocking, ...unresolvedNeedsTriage];
 
-  // If author pushed commits after the last review AND either blocking items are addressed
-  // or the author replied last on every unresolved blocking thread -> ball is back with reviewer
-  const authorRepliedLastOnAllBlocking = unresolvedBlocking.every((ct) => {
+  // If author pushed commits after the last review AND either actionable items are cleared
+  // or the author replied last on every unresolved actionable thread -> ball is back with reviewer
+  const authorRepliedLastOnAllActionable = actionable.every((ct) => {
     const lastComment = ct.thread.comments[ct.thread.comments.length - 1];
     return lastComment?.authorLogin.toLowerCase() === authorLower;
   });
 
   if (
     latestCommitMs > lastFeedbackMs &&
-    (unresolvedBlocking.length === 0 || authorRepliedLastOnAllBlocking)
+    (actionable.length === 0 || authorRepliedLastOnAllActionable)
   ) {
     return {
       waitingOn: "reviewer",
@@ -252,10 +302,31 @@ export function computeAttentionState(
     return {
       waitingOn: "author",
       actors: [pr.authorLogin],
+      nextActors: candidateReviewers,
       reason:
         unresolvedBlocking.length > 0
-          ? `${unresolvedBlocking.length} blocking item(s) waiting on author`
+          ? `${unresolvedBlocking.length} must-fix item(s) waiting on author`
           : "Changes requested by reviewer",
+    };
+  }
+
+  if (unresolvedNeedsTriage.length > 0) {
+    const authorRepliedLastOnTriage = unresolvedNeedsTriage.every((ct) => {
+      const lastComment = ct.thread.comments[ct.thread.comments.length - 1];
+      return lastComment?.authorLogin.toLowerCase() === authorLower;
+    });
+    if (authorRepliedLastOnTriage) {
+      return {
+        waitingOn: "reviewer",
+        actors: candidateReviewers,
+        reason: "Author replied on unconfirmed thread(s); awaiting reviewer confirmation",
+      };
+    }
+    return {
+      waitingOn: "author",
+      actors: [pr.authorLogin],
+      nextActors: candidateReviewers,
+      reason: `${unresolvedNeedsTriage.length} unconfirmed thread(s) need response or classification`,
     };
   }
 

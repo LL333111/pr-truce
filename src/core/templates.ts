@@ -1,10 +1,25 @@
+import type { ActionMode } from "./types.js";
+
 export interface InitTemplateOptions {
   actionRef?: string;
   maxRounds?: number;
+  mode?: ActionMode;
+  enableDefer?: boolean;
 }
 
 export function renderWorkflowTemplate(options: InitTemplateOptions = {}): string {
-  const actionRef = options.actionRef?.trim() || "v0.1.0";
+  const actionRef = options.actionRef?.trim() || "v0.2.0";
+  const mode: ActionMode = options.mode === "gate" ? "gate" : "summary";
+  const enableDefer = Boolean(options.enableDefer);
+
+  const issuesLine = enableDefer
+    ? "  issues: write"
+    : "  # issues: write   # Uncomment to enable /defer issue creation";
+  const checksLine =
+    mode === "gate"
+      ? "  checks: write"
+      : "  # checks: write   # Uncomment when switching mode to 'gate'";
+
   return `name: PR Truce
 
 on:
@@ -20,8 +35,8 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
-  checks: write
+${issuesLine}
+${checksLine}
 
 concurrency:
   group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number }}
@@ -41,16 +56,21 @@ jobs:
 
 export function renderConfigTemplate(options: InitTemplateOptions = {}): string {
   const maxRounds = options.maxRounds && options.maxRounds >= 1 ? Math.floor(options.maxRounds) : 3;
-  return `# PR Truce Configuration — End 12-round PR ping-pong
+  const mode: ActionMode = options.mode === "gate" ? "gate" : "summary";
+  return `# PR Truce Configuration
 # Docs: https://github.com/LL333111/pr-truce
+
+# 'summary' only updates the sticky PR review summary (recommended for getting started).
+# Switch to 'gate' once your team wants to enforce the 'PR Truce Gate' branch check.
+mode: ${mode}
 
 max_rounds: ${maxRounds}
 max_thread_replies: 4
 lock_contract_round: 1
 
 classification:
-  # review_state | blocking | non_blocking
-  unlabeled_mode: review_state
+  # triage | review_state | blocking | non_blocking
+  unlabeled_mode: triage
   blocking_prefixes:
     - blocking
     - blocker
@@ -94,12 +114,16 @@ ai_bot_policy:
 
 defer:
   enabled: true
+  # Who can confirm /defer: reviewer_or_maintainer | maintainer | anyone
+  allowed_authors: reviewer_or_maintainer
   issue_labels:
     - "pr-truce:deferred"
     - "follow-up"
   resolve_thread: true
 
 circuit_breaker:
+  # Optional: set enabled: true to surface 3-round sync banners and 'needs-sync' labels
+  enabled: false
   label: "needs-sync"
   escalate_to: []
 

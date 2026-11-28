@@ -380,7 +380,7 @@
         ...t,
         suppressedByAiCap: t.isBot && t.round > AI_MAX_ROUNDS && t.severity === "non_blocking",
         isLockedContract: t.round === 1 && t.severity === "blocking",
-        isPingPong: t.replies >= 4 && !t.resolved,
+        isPingPong: t.replies >= 4 && !t.resolved && !t.deferred && t.severity !== "non_blocking",
       }));
       const unresolvedBlocking = threads.filter((t) => t.severity === "blocking" && !t.resolved && !t.deferred);
       const lockedContract = threads.filter((t) => t.isLockedContract || (t.round === 1 && t.deferred));
@@ -390,7 +390,9 @@
       const deferred = threads.filter((t) => t.deferred);
 
       const breakerReasons = [];
-      if (state.round > MAX_ROUNDS) breakerReasons.push(`Reached Round ${state.round} (limit: ${MAX_ROUNDS}).`);
+      if (state.round > MAX_ROUNDS && unresolvedBlocking.length > 0) {
+        breakerReasons.push(`Reached Round ${state.round} (limit: ${MAX_ROUNDS}) with ${unresolvedBlocking.length} unresolved blocking item(s).`);
+      }
       const hotThreads = threads.filter((t) => t.isPingPong);
       if (hotThreads.length > 0) breakerReasons.push(`${hotThreads.length} thread(s) reached 4+ replies.`);
 
