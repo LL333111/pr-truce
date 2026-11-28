@@ -7961,8 +7961,9 @@ function evaluateConvergence(pr, config) {
     (t) => t.severity === "blocking" && t.thread.isResolved
   );
   const unresolvedNonBlocking = classifiedThreads.filter(
-    (t) => t.severity === "non_blocking" && !t.thread.isResolved
+    (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred
   );
+  const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
   const scopeCreepThreads = classifiedThreads.filter((t) => t.isScopeCreep);
   const pingPongThreads = classifiedThreads.filter((t) => t.isPingPongThread);
@@ -8002,7 +8003,10 @@ function evaluateConvergence(pr, config) {
   const gate = {
     passed: gatePassed,
     checkName: config.gate.check_name,
-    title: gatePassed ? unresolvedNonBlocking.length > 0 ? `0 blocking left (${unresolvedNonBlocking.length} non-blocking nits ignored) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}` : breakerBlocksGate && blockingClear ? `Circuit breaker tripped \xB7 Sync needed (${roundLabel})` : `${unresolvedBlocking.length} blocking item(s) left \xB7 ${roundLabel}`,
+    title: gatePassed ? unresolvedNonBlocking.length > 0 || deferredThreads.length > 0 ? `0 blocking left (${[
+      unresolvedNonBlocking.length > 0 ? `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored` : "",
+      deferredThreads.length > 0 ? `${deferredThreads.length} deferred` : ""
+    ].filter(Boolean).join(", ")}) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}` : breakerBlocksGate && blockingClear ? `Circuit breaker tripped \xB7 Sync needed (${roundLabel})` : `${unresolvedBlocking.length} blocking item(s) left \xB7 ${roundLabel}`,
     summary: gatePassed ? "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging." : `Resolve the remaining ${unresolvedBlocking.length} blocking item(s) \u2014 or reply \`/defer\` / \`/non-blocking\` on items that can move to a follow-up issue.`
   };
   return {
@@ -8644,7 +8648,7 @@ var GitHubClient = class {
   }
   async upsertCheckRun(owner, repo, headSha, gate) {
     if (!headSha) return;
-    await this.rest("POST", `/repos/${owner}/${repo}/check-runs`, {
+    const payload = {
       name: gate.checkName,
       head_sha: headSha,
       status: "completed",
@@ -8653,7 +8657,24 @@ var GitHubClient = class {
         title: gate.title,
         summary: gate.summary
       }
-    });
+    };
+    try {
+      const existing = await this.rest(
+        "GET",
+        `/repos/${owner}/${repo}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(gate.checkName)}&per_page=10`
+      );
+      const match = existing.check_runs?.find((cr) => cr.name === gate.checkName);
+      if (match) {
+        await this.rest("PATCH", `/repos/${owner}/${repo}/check-runs/${match.id}`, {
+          status: payload.status,
+          conclusion: payload.conclusion,
+          output: payload.output
+        });
+        return;
+      }
+    } catch {
+    }
+    await this.rest("POST", `/repos/${owner}/${repo}/check-runs`, payload);
   }
 };
 
@@ -8750,20 +8771,29 @@ async function runAction() {
             customTitle,
             config.defer.issue_labels
           );
+          let resolved = false;
+          if (config.defer.resolve_thread && targetThread.id.startsWith("PRRT_")) {
+            resolved = await client.resolveReviewThread(targetThread.id).then(() => true).catch((err) => {
+              console.warn(
+                `[pr-truce] Auto-resolve skipped (default GITHUB_TOKEN cannot call resolveReviewThread; pass a PAT to auto-resolve): ${String(err)}`
+              );
+              return false;
+            });
+          }
           const rootCommentId = Number.parseInt(targetThread.comments[0]?.id ?? commentId, 10);
           if (Number.isFinite(rootCommentId)) {
+            const resolveNote = resolved ? "Thread automatically resolved so this PR can converge." : "Marked deferred (non-blocking) by PR Truce Gate \u2014 feel free to click **Resolve conversation**.";
             await client.replyToReviewComment(
               owner,
               repo,
               prNumber,
               rootCommentId,
-              `\u2705 Deferred to follow-up issue #${issue.number} (${issue.url}). ${config.defer.resolve_thread ? "Resolving thread so this PR can converge." : ""}`
+              `\u2705 Deferred to follow-up issue #${issue.number} (${issue.url}). ${resolveNote}`
             ).catch((err) => console.warn(`[pr-truce] Could not reply to thread: ${String(err)}`));
           }
-          if (config.defer.resolve_thread && targetThread.id.startsWith("PRRT_")) {
-            await client.resolveReviewThread(targetThread.id).catch((err) => console.warn(`[pr-truce] Could not resolve thread: ${String(err)}`));
-          }
-          console.log(`[pr-truce] Deferred thread ${targetThread.id} -> #${issue.number}`);
+          console.log(
+            `[pr-truce] Deferred thread ${targetThread.id} -> #${issue.number} (auto-resolved=${resolved})`
+          );
           pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
         }
       }

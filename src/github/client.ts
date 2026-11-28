@@ -632,7 +632,8 @@ export class GitHubClient {
     gate: GateVerdict,
   ): Promise<void> {
     if (!headSha) return;
-    await this.rest("POST", `/repos/${owner}/${repo}/check-runs`, {
+
+    const payload = {
       name: gate.checkName,
       head_sha: headSha,
       status: "completed",
@@ -641,6 +642,29 @@ export class GitHubClient {
         title: gate.title,
         summary: gate.summary,
       },
-    });
+    };
+
+    // Update existing PR Truce Check Run in-place so the Checks tab stays clean (1 check per commit)
+    try {
+      const existing = await this.rest<{
+        check_runs?: Array<{ id: number; name: string }>;
+      }>(
+        "GET",
+        `/repos/${owner}/${repo}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(gate.checkName)}&per_page=10`,
+      );
+      const match = existing.check_runs?.find((cr) => cr.name === gate.checkName);
+      if (match) {
+        await this.rest("PATCH", `/repos/${owner}/${repo}/check-runs/${match.id}`, {
+          status: payload.status,
+          conclusion: payload.conclusion,
+          output: payload.output,
+        });
+        return;
+      }
+    } catch {
+      // Fall back to POST if listing check runs isn't permitted
+    }
+
+    await this.rest("POST", `/repos/${owner}/${repo}/check-runs`, payload);
   }
 }

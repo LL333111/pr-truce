@@ -131,8 +131,9 @@ export function evaluateConvergence(
     (t) => t.severity === "blocking" && t.thread.isResolved,
   );
   const unresolvedNonBlocking = classifiedThreads.filter(
-    (t) => t.severity === "non_blocking" && !t.thread.isResolved,
+    (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred,
   );
+  const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
   const scopeCreepThreads = classifiedThreads.filter((t) => t.isScopeCreep);
   const pingPongThreads = classifiedThreads.filter((t) => t.isPingPongThread);
@@ -184,8 +185,15 @@ export function evaluateConvergence(
     passed: gatePassed,
     checkName: config.gate.check_name,
     title: gatePassed
-      ? unresolvedNonBlocking.length > 0
-        ? `0 blocking left (${unresolvedNonBlocking.length} non-blocking nits ignored) · ${roundLabel}`
+      ? unresolvedNonBlocking.length > 0 || deferredThreads.length > 0
+        ? `0 blocking left (${[
+            unresolvedNonBlocking.length > 0
+              ? `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`
+              : "",
+            deferredThreads.length > 0 ? `${deferredThreads.length} deferred` : "",
+          ]
+            .filter(Boolean)
+            .join(", ")}) · ${roundLabel}`
         : `Ready to converge · ${roundLabel}`
       : breakerBlocksGate && blockingClear
         ? `Circuit breaker tripped · Sync needed (${roundLabel})`

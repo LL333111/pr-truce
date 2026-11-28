@@ -7956,8 +7956,9 @@ function evaluateConvergence(pr, config) {
     (t) => t.severity === "blocking" && t.thread.isResolved
   );
   const unresolvedNonBlocking = classifiedThreads.filter(
-    (t) => t.severity === "non_blocking" && !t.thread.isResolved
+    (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred
   );
+  const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
   const scopeCreepThreads = classifiedThreads.filter((t) => t.isScopeCreep);
   const pingPongThreads = classifiedThreads.filter((t) => t.isPingPongThread);
@@ -7997,7 +7998,10 @@ function evaluateConvergence(pr, config) {
   const gate = {
     passed: gatePassed,
     checkName: config.gate.check_name,
-    title: gatePassed ? unresolvedNonBlocking.length > 0 ? `0 blocking left (${unresolvedNonBlocking.length} non-blocking nits ignored) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}` : breakerBlocksGate && blockingClear ? `Circuit breaker tripped \xB7 Sync needed (${roundLabel})` : `${unresolvedBlocking.length} blocking item(s) left \xB7 ${roundLabel}`,
+    title: gatePassed ? unresolvedNonBlocking.length > 0 || deferredThreads.length > 0 ? `0 blocking left (${[
+      unresolvedNonBlocking.length > 0 ? `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored` : "",
+      deferredThreads.length > 0 ? `${deferredThreads.length} deferred` : ""
+    ].filter(Boolean).join(", ")}) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}` : breakerBlocksGate && blockingClear ? `Circuit breaker tripped \xB7 Sync needed (${roundLabel})` : `${unresolvedBlocking.length} blocking item(s) left \xB7 ${roundLabel}`,
     summary: gatePassed ? "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging." : `Resolve the remaining ${unresolvedBlocking.length} blocking item(s) \u2014 or reply \`/defer\` / \`/non-blocking\` on items that can move to a follow-up issue.`
   };
   return {
