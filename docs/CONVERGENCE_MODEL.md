@@ -8,24 +8,25 @@ A naive counter treats every comment or every commit as a "round". PR Truce mode
 
 - **Round 1** begins on the first substantive non-author human review event. Bot reviews and bot threads do not increment human review rounds.
 - **Round `N + 1`** begins only after:
-  1. The author pushes or force-pushes strictly *after* Round `N` started (using commit `pushedDate` and `HeadRefForcePushedEvent` timestamps, or commit OID changes on subsequent reviews to stay resilient across rebases), **and**
+  1. The author pushes or force-pushes strictly *after* Round `N` started (using commit timestamps and `HeadRefForcePushedEvent` timestamps, or commit OID changes on subsequent reviews to stay resilient across rebases), **and**
   2. A human reviewer submits new review feedback after that push.
 
 Multiple comments inside one review batch stay in the same round. Multiple pushes without an intervening human review stay in the same round.
 
-## 2. Severity Classification Precedence (`src/core/classifier.ts`)
+## 2. Severity Classification Precedence (`src/core/classifier.ts`, `src/core/ai-adapters.ts`)
 
 Each thread is classified deterministically in strict precedence order:
 
 1. **Authorized slash overrides & verified `/defer` receipts** (line-start commands):
-   - `/defer` only clears a thread once PR Truce creates the follow-up Issue and posts a bot-authored receipt marker (`<!-- pr-truce:deferred ... -->`). Every run reconciles unresolved `/defer` requests across all threads.
+   - `/defer` only clears a thread once PR Truce creates (or reuses via `<!-- pr-truce:defer-source ... -->`) the follow-up Issue and posts a trusted bot/actor receipt marker (`<!-- pr-truce:deferred ... -->`). Every run reconciles unresolved `/defer` requests across all threads.
    - `/blocking` and `/non-blocking` require authorization (thread author or maintainer/collaborator; PR authors cannot self-downgrade human review threads).
 2. **Conventional Comments decorations** (`(non-blocking)`, `(optional)`, `(if-minor)` override `issue`; `(blocking)` overrides `suggestion`).
 3. **Conventional / bracket prefixes** (`blocking:`, `bug:`, `security:` vs `nit:`, `suggestion:`, `[nit]`, `[P1]`, `[P2]`).
-4. **AI Bot Policy** (when enabled for recognized AI reviewers in `known_bots`):
-   - Explicit blocking classifications and critical bug/security flags stay `blocking`.
+4. **AI Bot Policy** (when enabled for recognized AI reviewers in `known_bots`, using structured per-bot header adapters rather than free-text keyword scanning):
+   - Recognized critical/major/high badges (`Critical`/`Major` on CodeRabbit, `Critical`/`High` on Gemini Code Assist, explicit `Bug` headings on Cursor Bugbot) stay `blocking`.
    - Non-critical suggestions opened after `ai_bot_policy.max_rounds` are capped to non-blocking (`suppressedByAiCap`).
-   - Remaining non-critical AI suggestions are downgraded when `downgrade_nits` is enabled.
+   - Recognized minor/trivial/low/nit badges are downgraded to `non_blocking` when `downgrade_nits` is enabled.
+   - Unrecognized or medium-priority AI comments surface under **Needs confirmation** so real findings are neither guessed nor silently dropped.
 5. **Fallback for unlabeled human comments** (`triage` default):
    - Submitted inside a `CHANGES_REQUESTED` review → `blocking`
    - Submitted inside an `APPROVED` review → `non_blocking`

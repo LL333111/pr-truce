@@ -110,7 +110,7 @@ On every PR update or review comment, `pr-truce` evaluates the full PR timeline 
 
 - **Three-tier honest classification:** Separates explicit **Must fix** items (`blocking:`, `bug:`, `security:`, `[P0]`/`[P1]`, `CHANGES_REQUESTED`, AI critical issues) from **Needs confirmation** (unlabeled human `COMMENTED` threads so real bugs are never silently hidden) and collapsible **Non-blocking / nits** (`nit:`, `suggestion:`, AI nits).
 - **Verified `/defer`:** When an authorized reviewer or maintainer replies `/defer` on a thread, `pr-truce` creates a linked follow-up GitHub Issue and marks the thread deferred only after the Issue is created. Retrying `/defer` is idempotent and never creates duplicate issues.
-- **AI bot noise cap:** Downgrades stylistic nits and caps new non-critical comments from known AI reviewers (CodeRabbit, Cursor Bugbot, Copilot, Codex, Claude, Greptile, Qodo) after Round 2.
+- **AI bot noise cap:** Downgrades stylistic nits and caps new non-critical comments from known AI reviewers (CodeRabbit, Cursor Bugbot, Copilot, Gemini Code Assist, Codex, Claude, Greptile, Qodo) after Round 2.
 - **Optional 3-round circuit breaker:** Disabled by default for low-friction onboarding; set `circuit_breaker.enabled: true` to flag PRs exceeding `max_rounds` (default `3`) or 4+ replies on one thread.
 - **Freshness & completeness:** Displays the last-checked UTC timestamp, whether API pagination was complete, and a `/truce` refresh hint (GitHub Actions does not run on standalone "Resolve conversation" clicks without a new commit or comment).
 
@@ -167,7 +167,7 @@ npx pr-truce distill owner/repo --target cursor-rules --out .cursor/rules/pr-tru
 mode: summary
 max_rounds: 3
 max_thread_replies: 4
-lock_contract_round: 1
+lock_contract_round: 1  # Round boundary used to count post-Round-1 threads in audit & dashboard
 
 classification:
   unlabeled_mode: triage         # triage | review_state | blocking | non_blocking

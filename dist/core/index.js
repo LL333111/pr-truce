@@ -7413,7 +7413,8 @@ var DEFAULT_CONFIG = {
       "greptile-apps[bot]",
       "claude[bot]",
       "sourcery-ai[bot]",
-      "github-code-quality[bot]"
+      "github-code-quality[bot]",
+      "gemini-code-assist[bot]"
     ]
   },
   defer: {
@@ -7624,30 +7625,309 @@ function parseConfigYaml(yamlContent, onWarn = (msg) => console.warn(`[pr-truce]
   );
 }
 
+// src/core/ai-adapters.ts
+function normalizeBotLogin(login) {
+  return login.toLowerCase().replace(/\[bot\]$/, "");
+}
+function stripNonSignalSections(body) {
+  return body.replace(/<details\b[^>]*>[\s\S]*?<\/details>/gi, "").replace(/<details\b[^>]*>[\s\S]*$/gi, "").replace(/```[\s\S]*?```/g, "").replace(/~~~[\s\S]*?~~~/g, "").replace(/<!--[\s\S]*?-->/g, "");
+}
+var CODERABBIT_LEGACY_CATEGORIES = /* @__PURE__ */ new Set([
+  "potential issue",
+  "nitpick",
+  "refactor suggestion",
+  "outside diff range",
+  "verification agent",
+  "duplicate comment"
+]);
+var CODERABBIT_LEVEL_RE = /^(critical|major|minor|trivial)(?:\s*[:(]|\s*$)/i;
+var CODERABBIT_LEGACY_ISSUE_RE = /^potential issue(?:\s*[:(]|\s*$)/i;
+var CODERABBIT_LEGACY_NIT_RE = /^(?:nitpick|nit|refactor suggestion|style suggestion|minor suggestion|outside diff range|duplicate comment)(?:\s*[:(]|\s*$)/i;
+var EXPLICIT_NIT_START_RE = /^\s*[_*`>\s]*(?:🧹|🛠️|💡|📝|✨)?\s*(?:nitpick|nit|refactor suggestion|style suggestion|minor suggestion|trivial|minor)(?![a-zA-Z0-9])/i;
+function cleanHeaderLine(line) {
+  return line.replace(/<img\b[^>]*\balt=["']([^"']+)["'][^>]*>/gi, "$1").replace(/!\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, " ").replace(/[*_`]+/g, "").replace(/^\s*>+\s?/, "").replace(/\s+/g, " ").trim();
+}
+function stripLeadingNonLetters(segment) {
+  return segment.replace(/^[^a-zA-Z]+/, "").trim();
+}
+function mapCodeRabbitLevel(level) {
+  const norm = level.toLowerCase();
+  if (norm === "critical") {
+    return {
+      severity: "blocking",
+      label: "ai-critical",
+      reason: "CodeRabbit marked issue as Critical",
+      exemptFromRoundCap: true
+    };
+  }
+  if (norm === "major") {
+    return {
+      severity: "blocking",
+      label: "ai-major",
+      reason: "CodeRabbit marked issue as Major",
+      exemptFromRoundCap: true
+    };
+  }
+  if (norm === "minor") {
+    return {
+      severity: "non_blocking",
+      label: "ai-minor",
+      reason: "CodeRabbit marked suggestion as Minor",
+      exemptFromRoundCap: false
+    };
+  }
+  return {
+    severity: "non_blocking",
+    label: "ai-trivial",
+    reason: "CodeRabbit marked suggestion as Trivial",
+    exemptFromRoundCap: false
+  };
+}
+function classifyCodeRabbitLine(line) {
+  const cleaned = cleanHeaderLine(line);
+  if (!cleaned) return null;
+  const segments = cleaned.split(/\s*[·|]\s*/).map((s) => s.trim()).filter((s) => s.length > 0);
+  if (segments.length === 0) return null;
+  const seg0Clean = stripLeadingNonLetters(segments[0]);
+  const seg0Lower = seg0Clean.toLowerCase();
+  const seg0LevelMatch = seg0Clean.match(CODERABBIT_LEVEL_RE);
+  if (seg0LevelMatch?.[1]) {
+    return mapCodeRabbitLevel(seg0LevelMatch[1]);
+  }
+  if (segments[1] && CODERABBIT_LEGACY_CATEGORIES.has(seg0Lower)) {
+    const seg1Clean = stripLeadingNonLetters(segments[1]);
+    const seg1LevelMatch = seg1Clean.match(CODERABBIT_LEVEL_RE);
+    if (seg1LevelMatch?.[1]) {
+      return mapCodeRabbitLevel(seg1LevelMatch[1]);
+    }
+  }
+  if (CODERABBIT_LEGACY_ISSUE_RE.test(seg0Clean)) {
+    return {
+      severity: "blocking",
+      label: "ai-issue",
+      reason: "CodeRabbit flagged potential issue",
+      exemptFromRoundCap: true
+    };
+  }
+  if (CODERABBIT_LEGACY_NIT_RE.test(seg0Clean)) {
+    return {
+      severity: "non_blocking",
+      label: "ai-nit",
+      reason: "CodeRabbit marked suggestion as non-blocking nit",
+      exemptFromRoundCap: false
+    };
+  }
+  return null;
+}
+function mapLevelToken(token, botDisplayName) {
+  const norm = token.toLowerCase();
+  if (norm === "critical" || norm === "p0") {
+    return {
+      severity: "blocking",
+      label: "ai-critical",
+      reason: `${botDisplayName} marked issue as ${norm.toUpperCase()}`,
+      exemptFromRoundCap: true
+    };
+  }
+  if (norm === "high" || norm === "major" || norm === "blocker" || norm === "p1") {
+    return {
+      severity: "blocking",
+      label: `ai-${norm}`,
+      reason: `${botDisplayName} marked issue as ${norm}`,
+      exemptFromRoundCap: true
+    };
+  }
+  if (norm === "medium" || norm === "moderate") {
+    return {
+      severity: "needs_triage",
+      label: `ai-${norm}`,
+      reason: `${botDisplayName} marked item as ${norm} priority \u2014 confirm if blocking`,
+      exemptFromRoundCap: false
+    };
+  }
+  if (norm === "minor" || norm === "low" || norm === "trivial" || norm === "nit" || norm === "nitpick" || norm === "info" || norm === "p2" || norm === "p3") {
+    return {
+      severity: "non_blocking",
+      label: `ai-${norm}`,
+      reason: `${botDisplayName} marked suggestion as ${norm}`,
+      exemptFromRoundCap: false
+    };
+  }
+  return null;
+}
+function classifyGeminiLine(line) {
+  const mdBadge = line.match(/!\[(critical|high|medium|low)(?:[- ]priority)?\]\([^)]*\)/i);
+  if (mdBadge?.[1]) {
+    return mapLevelToken(mdBadge[1], "Gemini Code Assist");
+  }
+  const imgBadge = line.match(/<img\b[^>]*\balt=["'](critical|high|medium|low)(?:[- ]priority)?["'][^>]*>/i);
+  if (imgBadge?.[1]) {
+    return mapLevelToken(imgBadge[1], "Gemini Code Assist");
+  }
+  const svgBadge = line.match(/\/(critical|high|medium|low)(?:-priority)?\.svg\b/i);
+  if (svgBadge?.[1]) {
+    return mapLevelToken(svgBadge[1], "Gemini Code Assist");
+  }
+  const kvMatch = line.match(/(?:priority|severity)\s*:\s*(critical|high|medium|low)\b/i);
+  if (kvMatch?.[1]) {
+    return mapLevelToken(kvMatch[1], "Gemini Code Assist");
+  }
+  const boldMatch = line.match(/^\s*\*\*(critical|high|medium|low)\*\*\s*$/i);
+  if (boldMatch?.[1]) {
+    return mapLevelToken(boldMatch[1], "Gemini Code Assist");
+  }
+  return null;
+}
+function classifyCursorLine(line, isFirstLine) {
+  const kvMatch = line.match(/(?:severity|priority)\s*:\s*(critical|high|medium|low)\b/i) ?? line.match(/\b(critical|high|medium|low)\s+severity\b/i);
+  if (kvMatch?.[1]) {
+    return mapLevelToken(kvMatch[1], "Cursor Bugbot");
+  }
+  if (/^\s*(?:#{1,4}\s+|\*\*)\s*bug\s*[:*]/i.test(line)) {
+    return {
+      severity: "blocking",
+      label: "ai-bug",
+      reason: "Cursor Bugbot flagged explicit Bug heading",
+      exemptFromRoundCap: true
+    };
+  }
+  if (isFirstLine && EXPLICIT_NIT_START_RE.test(line)) {
+    return {
+      severity: "non_blocking",
+      label: "ai-nit",
+      reason: "Cursor Bugbot marked suggestion as nit",
+      exemptFromRoundCap: false
+    };
+  }
+  return null;
+}
+function classifyGenericBotLine(line, isFirstLine) {
+  const badgePattern = /(?:!\[|<img\b[^>]*\balt=["'])(critical|high|major|blocker|p0|p1|medium|moderate|minor|low|trivial|nit|nitpick|info|p2|p3)(?:[- ]?(?:priority|severity))?(?:\]\([^)]*\)|["'][^>]*>)/i;
+  const badgeMatch = line.match(badgePattern);
+  if (badgeMatch?.[1]) {
+    return mapLevelToken(badgeMatch[1], "AI reviewer");
+  }
+  const kvMatch = line.match(
+    /(?:severity|priority|impact)\s*:\s*(critical|high|major|blocker|p0|p1|medium|moderate|minor|low|trivial|nit|nitpick|info|p2|p3)\b/i
+  );
+  if (kvMatch?.[1]) {
+    return mapLevelToken(kvMatch[1], "AI reviewer");
+  }
+  if (isFirstLine) {
+    if (/^\s*>\s*\[!CAUTION\]/i.test(line)) {
+      return {
+        severity: "blocking",
+        label: "ai-caution",
+        reason: "AI reviewer flagged CAUTION alert",
+        exemptFromRoundCap: true
+      };
+    }
+    if (/^\s*>\s*\[!(?:TIP|NOTE)\]/i.test(line)) {
+      return {
+        severity: "non_blocking",
+        label: "ai-note",
+        reason: "AI reviewer posted informational TIP/NOTE",
+        exemptFromRoundCap: false
+      };
+    }
+    if (EXPLICIT_NIT_START_RE.test(line)) {
+      return {
+        severity: "non_blocking",
+        label: "ai-nit",
+        reason: "AI reviewer marked suggestion as nit",
+        exemptFromRoundCap: false
+      };
+    }
+  }
+  return null;
+}
+function isMetadataBadgeLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (/^(?:!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>|\s)+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^\s*(?:\*\*(?:critical|high|medium|low|major|minor|trivial)\*\*|(?:severity|priority|impact)\s*:\s*(?:critical|high|medium|low|major|minor|trivial|blocker|moderate|info|p[0-3]))\s*$/i.test(
+    trimmed
+  )) {
+    return true;
+  }
+  const cleaned = cleanHeaderLine(trimmed);
+  if (!cleaned) return true;
+  if (/[·|]/.test(cleaned) && !cleaned.includes(":")) {
+    const segments = cleaned.split(/\s*[·|]\s*/).map((s) => stripLeadingNonLetters(s)).filter((s) => s.length > 0);
+    if (segments.length >= 2 && segments.every((seg) => seg.length <= 40 && !/[.!?]$/.test(seg))) {
+      const first = segments[0];
+      if (CODERABBIT_LEVEL_RE.test(first) || CODERABBIT_LEGACY_CATEGORIES.has(first.toLowerCase())) {
+        return true;
+      }
+    }
+  }
+  const single = stripLeadingNonLetters(cleaned);
+  if (/^(?:critical|major|minor|trivial|potential issue|nitpick|refactor suggestion|outside diff range)$/i.test(single)) {
+    return true;
+  }
+  return false;
+}
+function classifyAiBotComment(authorLogin, body) {
+  const stripped = stripNonSignalSections(body);
+  const headerLines = stripped.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0).slice(0, 2);
+  if (headerLines.length === 0) return null;
+  const bot = normalizeBotLogin(authorLogin);
+  if (bot === "coderabbitai") {
+    for (const line of headerLines) {
+      const res = classifyCodeRabbitLine(line);
+      if (res) return res;
+    }
+    return null;
+  }
+  if (bot === "gemini-code-assist") {
+    for (const line of headerLines) {
+      const res = classifyGeminiLine(line);
+      if (res) return res;
+    }
+    return null;
+  }
+  if (bot === "cursor") {
+    for (let i = 0; i < headerLines.length; i += 1) {
+      const res = classifyCursorLine(headerLines[i], i === 0);
+      if (res) return res;
+    }
+    return null;
+  }
+  for (let i = 0; i < headerLines.length; i += 1) {
+    const res = classifyGenericBotLine(headerLines[i], i === 0);
+    if (res) return res;
+  }
+  return null;
+}
+
 // src/core/classifier.ts
 var DEFER_ERROR_MARKER = "<!-- pr-truce:defer-error -->";
 var DASHBOARD_COMMENT_MARKER = "<!-- pr-truce:dashboard -->";
 var DEFER_RECEIPT_RE = /<!--\s*pr-truce:deferred\s+issue=#(\d+)\s+url=(\S+)\s*-->/g;
 var MAINTAINER_ASSOCIATIONS = /* @__PURE__ */ new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+var TRUSTED_ACTION_BOT_LOGINS = /* @__PURE__ */ new Set(["github-actions", "pr-truce"]);
 function isBotAccount(login, isBotFlag) {
   return isBotFlag || login.toLowerCase().endsWith("[bot]");
-}
-function normalizeBotLogin(login) {
-  return login.toLowerCase().replace(/\[bot\]$/, "");
 }
 function formatDeferReceiptMarker(issueNumber, issueUrl) {
   return `<!-- pr-truce:deferred issue=#${issueNumber} url=${issueUrl} -->`;
 }
+function formatDeferSourceMarker(prNumber, threadId) {
+  return `<!-- pr-truce:defer-source pr=${prNumber} thread=${threadId} -->`;
+}
 function stripQuotedAndFenced(body) {
   return body.replace(/```[\s\S]*?```/g, "").replace(/~~~[\s\S]*?~~~/g, "").replace(/^[ \t]*>.*$/gm, "");
 }
-function isTrustedReceiptAuthor(comment, config, trustedActorLogin) {
-  if (trustedActorLogin && comment.authorLogin.toLowerCase() === trustedActorLogin.toLowerCase()) {
+function isTrustedReceiptAuthor(comment, _config, trustedActorLogin) {
+  if (trustedActorLogin && normalizeBotLogin(comment.authorLogin) === normalizeBotLogin(trustedActorLogin)) {
     return true;
   }
-  const isBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
-  if (!isBot) return false;
-  return config ? !isKnownBot(comment.authorLogin, comment.authorIsBot, config) : true;
+  if (!isBotAccount(comment.authorLogin, comment.authorIsBot)) {
+    return false;
+  }
+  return TRUSTED_ACTION_BOT_LOGINS.has(normalizeBotLogin(comment.authorLogin));
 }
 function findDeferReceipt(comments, options = {}) {
   let latest = null;
@@ -7738,15 +8018,19 @@ var SLASH_NON_BLOCKING_RE = /(?:^|\r?\n)\s*\/non-blocking(?:\s|$)/i;
 var SLASH_DEFER_RE = /(?:^|\r?\n)\s*\/defer(?:[ \t]+([^\r\n]*))?(?=\r?\n|$)/i;
 var CONVENTIONAL_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?([a-zA-Z][a-zA-Z0-9_-]{1,20})(?:\s*\(([^)]+)\))?\s*(?:\*\*|\*)?\s*(?::(?:\*\*|\*)?\s+|[—–]\s+|\s+-\s+)(.+)/;
 var BRACKET_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?\[([^\]]{2,30})\]\s*[:\-—–]?\s*(.+)/;
-var AI_CRITICAL_BADGE_RE = /(?:(?<![a-zA-Z0-9])(?:potential issue|critical|security|vulnerability|bug|error|race condition|data loss)(?![a-zA-Z0-9])|🔴|🚨)/i;
-var AI_EXPLICIT_NIT_BADGE_RE = /^\s*[_*`>\s]*(?:🧹|🛠️|💡|📝|✨)?\s*(?:nitpick|nit|refactor suggestion|style suggestion|minor suggestion)(?![a-zA-Z0-9])/i;
 function isKnownBot(login, _isBotFlag, config) {
   const norm = normalizeBotLogin(login);
   return config.ai_bot_policy.known_bots.some((bot) => normalizeBotLogin(bot) === norm);
 }
 function extractSummary(body, maxLen = 88) {
-  const lines = body.split(/\r?\n/).map((line) => line.replace(/^>+\s?/, "").trim()).filter((line) => line.length > 0 && !line.startsWith("<!--") && !line.startsWith("```"));
-  const firstLine = (lines[0] ?? "(empty comment)").replace(/\*\*/g, "").replace(/`/g, "").replace(/\s+/g, " ").trim();
+  const signalBody = stripNonSignalSections(body);
+  const rawLines = signalBody.split(/\r?\n/).map((line) => line.replace(/^>+\s?/, "").trim()).filter((line) => line.length > 0);
+  let chosenLine = rawLines[0] ?? "";
+  if (rawLines.length > 1 && isMetadataBadgeLine(rawLines[0])) {
+    chosenLine = rawLines[1];
+  }
+  const cleanedLine = chosenLine.replace(/<img\b[^>]*>/gi, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/<[^>]+>/g, " ").replace(/^#{1,6}\s+/, "").replace(/\*\*/g, "").replace(/`/g, "").replace(/\s+/g, " ").trim();
+  const firstLine = cleanedLine || "(empty comment)";
   if (firstLine.length <= maxLen) return firstLine;
   return `${firstLine.slice(0, maxLen - 1).trimEnd()}\u2026`;
 }
@@ -7939,7 +8223,8 @@ function classifyThread(thread, originRound, config, prAuthor, options = {}) {
   const nonBlockingSet = new Set(
     config.classification.non_blocking_prefixes.map((s) => s.toLowerCase())
   );
-  const firstLine = root.body.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "";
+  const signalBody = stripNonSignalSections(root.body);
+  const firstLine = signalBody.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "";
   let severity = null;
   let label = null;
   let reason = "";
@@ -7983,45 +8268,82 @@ function classifyThread(thread, originRound, config, prAuthor, options = {}) {
     }
   }
   if (!severity) {
-    const bodyLower = root.body.toLowerCase();
-    if (/\((?:non-?blocking|optional)\)/i.test(root.body) || /\bfeel free to ignore\b/i.test(bodyLower)) {
+    const bodyLower = signalBody.toLowerCase();
+    if (/\((?:non-?blocking|optional)\)/i.test(signalBody) || /\bfeel free to ignore\b/i.test(bodyLower)) {
       severity = "non_blocking";
       label = "non-blocking";
       reason = "Explicitly marked non-blocking/optional";
-    } else if (/\(blocking\)/i.test(root.body) || /\bmust fix\b/i.test(bodyLower)) {
+    } else if (/\(blocking\)/i.test(signalBody) || /\bmust fix\b/i.test(bodyLower)) {
       severity = "blocking";
       label = "blocking";
       reason = "Explicitly marked blocking/must-fix";
     }
   }
   if (isBotOrigin && config.ai_bot_policy.enabled) {
-    const looksExplicitNit = severity === "non_blocking" || AI_EXPLICIT_NIT_BADGE_RE.test(firstLine);
-    const looksCritical = AI_CRITICAL_BADGE_RE.test(root.body);
-    if (severity === "blocking") {
-    } else if (!looksExplicitNit && looksCritical) {
-      severity = "blocking";
-      label = label ?? "ai-issue";
-      reason = "AI reviewer flagged potential bug/security issue";
-    } else if (originRound > config.ai_bot_policy.max_rounds) {
-      return {
-        severity: "non_blocking",
-        label: label ?? "ai-capped",
-        reason: `AI reviewer exceeded max_rounds (${config.ai_bot_policy.max_rounds})`,
-        isBotOrigin: true,
-        isDeferred: false,
-        suppressedByAiCap: true,
-        summary
-      };
-    } else if (config.ai_bot_policy.downgrade_nits) {
-      return {
-        severity: "non_blocking",
-        label: label ?? "ai-nit",
-        reason: "AI reviewer non-critical suggestion downgraded by ai_bot_policy",
-        isBotOrigin: true,
-        isDeferred: false,
-        suppressedByAiCap: false,
-        summary
-      };
+    if (severity === "blocking" || severity === "non_blocking") {
+    } else {
+      const aiBadge = classifyAiBotComment(root.authorLogin, root.body);
+      if (aiBadge?.severity === "blocking") {
+        severity = "blocking";
+        label = aiBadge.label;
+        reason = aiBadge.reason;
+      } else if (originRound > config.ai_bot_policy.max_rounds) {
+        return {
+          severity: "non_blocking",
+          label: "ai-capped",
+          reason: `AI reviewer exceeded max_rounds (${config.ai_bot_policy.max_rounds})`,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || void 0,
+          suppressedByAiCap: true,
+          summary
+        };
+      } else if (aiBadge?.severity === "non_blocking") {
+        if (config.ai_bot_policy.downgrade_nits) {
+          return {
+            severity: "non_blocking",
+            label: aiBadge.label,
+            reason: aiBadge.reason,
+            isBotOrigin: true,
+            isDeferred: false,
+            deferPending: deferPending || void 0,
+            suppressedByAiCap: false,
+            summary
+          };
+        }
+        return {
+          severity: "needs_triage",
+          label: aiBadge.label,
+          reason: aiBadge.reason,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || void 0,
+          suppressedByAiCap: false,
+          summary
+        };
+      } else if (aiBadge?.severity === "needs_triage") {
+        return {
+          severity: "needs_triage",
+          label: aiBadge.label,
+          reason: aiBadge.reason,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || void 0,
+          suppressedByAiCap: false,
+          summary
+        };
+      } else {
+        return {
+          severity: "needs_triage",
+          label: "needs-triage",
+          reason: "AI reviewer comment without a recognized severity badge \u2014 reply /blocking or /non-blocking to confirm",
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || void 0,
+          suppressedByAiCap: false,
+          summary
+        };
+      }
     }
   }
   if (!severity) {
@@ -8191,7 +8513,7 @@ function resolveThreadOriginRound(createdAt, milestones) {
   }
   return assigned;
 }
-function computeAttentionState(pr, milestones, unresolvedBlocking, config, unresolvedNeedsTriage = []) {
+function computeAttentionState(pr, milestones, unresolvedBlocking, config, unresolvedNeedsTriage = [], bodyOnlyChangeRequestsCount = 0) {
   if (pr.isDraft) {
     return {
       waitingOn: "draft",
@@ -8240,6 +8562,33 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config, unres
     };
   }
   if (milestones.length === 0) {
+    if (unresolvedBlocking.length > 0) {
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        nextActors: candidateReviewers,
+        reason: `${unresolvedBlocking.length} must-fix item(s) waiting on author (before initial human review)`
+      };
+    }
+    if (unresolvedNeedsTriage.length > 0) {
+      const authorRepliedLastOnTriage = unresolvedNeedsTriage.every((ct) => {
+        const lastComment = ct.thread.comments[ct.thread.comments.length - 1];
+        return lastComment?.authorLogin.toLowerCase() === authorLower;
+      });
+      if (authorRepliedLastOnTriage) {
+        return {
+          waitingOn: "reviewer",
+          actors: candidateReviewers,
+          reason: "Author replied on unconfirmed thread(s); awaiting reviewer confirmation"
+        };
+      }
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        nextActors: candidateReviewers,
+        reason: `${unresolvedNeedsTriage.length} unconfirmed thread(s) need response or classification`
+      };
+    }
     return {
       waitingOn: "reviewer",
       actors: candidateReviewers,
@@ -8264,12 +8613,13 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config, unres
       reason: `Author pushed updates after Round ${lastMilestone.round}; awaiting re-review`
     };
   }
-  if (unresolvedBlocking.length > 0 || hasActiveRequestChanges) {
+  const totalBlockingCount = unresolvedBlocking.length + bodyOnlyChangeRequestsCount;
+  if (totalBlockingCount > 0 || hasActiveRequestChanges) {
     return {
       waitingOn: "author",
       actors: [pr.authorLogin],
       nextActors: candidateReviewers,
-      reason: unresolvedBlocking.length > 0 ? `${unresolvedBlocking.length} must-fix item(s) waiting on author` : "Changes requested by reviewer"
+      reason: totalBlockingCount > 0 ? `${totalBlockingCount} must-fix item(s) waiting on author` : "Changes requested by reviewer"
     };
   }
   if (unresolvedNeedsTriage.length > 0) {
@@ -8450,51 +8800,117 @@ function evaluateConvergence(pr, config, options = {}) {
       reasons: cbReasons
     };
   }
+  const authorLower = pr.authorLogin.toLowerCase();
+  const latestDecisiveReviewByReviewer = /* @__PURE__ */ new Map();
+  for (const r of pr.reviews) {
+    if (r.authorLogin.toLowerCase() === authorLower) continue;
+    if (isBotAccount(r.authorLogin, r.authorIsBot) || isKnownBot(r.authorLogin, r.authorIsBot, config)) {
+      continue;
+    }
+    if (r.state !== "APPROVED" && r.state !== "CHANGES_REQUESTED") continue;
+    const ms = toMs2(r.submittedAt);
+    const key = r.authorLogin.toLowerCase();
+    const prev = latestDecisiveReviewByReviewer.get(key);
+    if (!prev || ms >= prev.at) {
+      latestDecisiveReviewByReviewer.set(key, { review: r, at: ms });
+    }
+  }
+  const activeChangeRequests = [];
+  for (const entry of latestDecisiveReviewByReviewer.values()) {
+    if (entry.review.state === "CHANGES_REQUESTED") {
+      activeChangeRequests.push(entry.review);
+    }
+  }
+  const bodyOnlyChangeRequests = activeChangeRequests.filter((rev) => {
+    if (rev.body.trim().length === 0) return false;
+    const revMs = toMs2(rev.submittedAt);
+    const revAuthorLower = rev.authorLogin.toLowerCase();
+    const hasInlineThread = pr.threads.some((t) => {
+      const root = t.comments[0];
+      if (!root) return false;
+      return root.authorLogin.toLowerCase() === revAuthorLower && Math.abs(toMs2(root.createdAt) - revMs) <= 6e4;
+    });
+    return !hasInlineThread;
+  });
   const attention = computeAttentionState(
     pr,
     milestones,
     unresolvedBlocking,
     config,
-    unresolvedNeedsTriage
+    unresolvedNeedsTriage,
+    bodyOnlyChangeRequests.length
   );
-  const blockingClear = unresolvedBlocking.length === 0;
+  const blockingCount = unresolvedBlocking.length + bodyOnlyChangeRequests.length;
+  const blockingClear = blockingCount === 0;
   const triageBlocksGate = config.gate.fail_on_needs_triage && unresolvedNeedsTriage.length > 0;
   const breakerBlocksGate = config.circuit_breaker.enabled && config.gate.fail_on_circuit_breaker && circuitBreaker.tripped;
   const gatePassed = completeness.complete && blockingClear && !triageBlocksGate && !breakerBlocksGate;
   const roundLabel = currentRound === 0 ? "Waiting for initial review" : `Round ${currentRound}/${config.max_rounds}`;
+  const roundPrefix = currentRound === 0 ? "" : `Round ${currentRound}/${config.max_rounds} \xB7 `;
+  const notes = [];
+  if (unresolvedNeedsTriage.length > 0) {
+    notes.push(`${unresolvedNeedsTriage.length} awaiting confirmation`);
+  }
+  if (unresolvedNonBlocking.length > 0) {
+    notes.push(
+      `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`
+    );
+  }
+  if (deferredThreads.length > 0) {
+    notes.push(`${deferredThreads.length} deferred`);
+  }
+  let statusHeadline;
   let gateTitle;
   let gateSummary;
-  if (!completeness.complete) {
+  if (pr.isDraft) {
+    statusHeadline = "### PR Truce \xB7 Draft";
+    gateTitle = blockingClear ? "Draft PR" : `${blockingCount} blocking item(s) left \xB7 Draft`;
+    gateSummary = blockingClear ? "PR is in draft mode." : `PR is in draft mode with ${blockingCount} blocking item(s) remaining.`;
+  } else if (!completeness.complete) {
+    statusHeadline = "### PR Truce \xB7 Incomplete data";
     gateTitle = `Incomplete PR data (${completeness.truncatedSections.join(", ")}) \u2014 comment /truce to retry`;
     gateSummary = "PR Truce could not fetch the full review history because one or more GitHub API sections were truncated. Comment `/truce` to retry before relying on this gate.";
-  } else if (currentRound === 0) {
-    gateTitle = "Waiting for initial review";
-    gateSummary = "No human or bot review has been submitted yet.";
-  } else if (gatePassed) {
-    const notes = [];
-    if (unresolvedNeedsTriage.length > 0) {
-      notes.push(`${unresolvedNeedsTriage.length} awaiting confirmation`);
-    }
-    if (unresolvedNonBlocking.length > 0) {
-      notes.push(
-        `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`
-      );
-    }
-    if (deferredThreads.length > 0) {
-      notes.push(`${deferredThreads.length} deferred`);
-    }
-    gateTitle = notes.length > 0 ? `0 blocking left (${notes.join(", ")}) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}`;
-    gateSummary = unresolvedNeedsTriage.length > 0 ? `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.` : "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging.";
-  } else if (triageBlocksGate && blockingClear && !breakerBlocksGate) {
-    gateTitle = `${unresolvedNeedsTriage.length} thread(s) awaiting confirmation \xB7 ${roundLabel}`;
-    gateSummary = `Confirm the remaining ${unresolvedNeedsTriage.length} unlabeled thread(s) with \`/blocking\` or \`/non-blocking\` (\`fail_on_needs_triage\` is enabled).`;
-  } else if (breakerBlocksGate && blockingClear) {
-    gateTitle = `Circuit breaker tripped \xB7 Sync needed (${roundLabel})`;
-    gateSummary = "Sync alignment is required to clear the circuit breaker (`fail_on_circuit_breaker` is enabled).";
-  } else {
+  } else if (!blockingClear) {
+    statusHeadline = config.circuit_breaker.enabled && circuitBreaker.tripped ? `### PR Truce \xB7 ${roundPrefix}Sync recommended` : `### PR Truce \xB7 ${roundPrefix}${blockingCount} blocking left`;
     const extra = unresolvedNeedsTriage.length > 0 ? ` \xB7 ${unresolvedNeedsTriage.length} to confirm` : "";
-    gateTitle = `${unresolvedBlocking.length} blocking item(s) left${extra} \xB7 ${roundLabel}`;
-    gateSummary = `Resolve the remaining ${unresolvedBlocking.length} blocking item(s) \u2014 or reply \`/defer\` / \`/non-blocking\` where appropriate.`;
+    const gateRoundSuffix = currentRound === 0 ? "Pre-review" : roundLabel;
+    gateTitle = `${blockingCount} blocking item(s) left${extra} \xB7 ${gateRoundSuffix}`;
+    gateSummary = bodyOnlyChangeRequests.length > 0 && unresolvedBlocking.length === 0 ? "Address the reviewer's requested changes and request re-review." : `Resolve the remaining ${blockingCount} blocking item(s) \u2014 or reply \`/defer\` / \`/non-blocking\` where appropriate.`;
+  } else if (config.circuit_breaker.enabled && circuitBreaker.tripped) {
+    statusHeadline = `### PR Truce \xB7 ${roundPrefix}Sync recommended`;
+    if (breakerBlocksGate) {
+      gateTitle = `Circuit breaker tripped \xB7 Sync needed (${roundLabel})`;
+      gateSummary = "Sync alignment is required to clear the circuit breaker (`fail_on_circuit_breaker` is enabled).";
+    } else {
+      gateTitle = notes.length > 0 ? `0 blocking left (${notes.join(", ")}) \xB7 ${roundLabel}` : `Sync recommended \xB7 ${roundLabel}`;
+      gateSummary = "No blocking items remain, though the optional review circuit breaker tripped; post `/sync-resolved` after aligning.";
+    }
+  } else if (unresolvedNeedsTriage.length > 0) {
+    statusHeadline = `### PR Truce \xB7 ${roundPrefix}${unresolvedNeedsTriage.length} to confirm`;
+    const gateRoundSuffix = currentRound === 0 ? "Pre-review" : roundLabel;
+    if (triageBlocksGate) {
+      gateTitle = `${unresolvedNeedsTriage.length} thread(s) awaiting confirmation \xB7 ${gateRoundSuffix}`;
+      gateSummary = `Confirm the remaining ${unresolvedNeedsTriage.length} unlabeled thread(s) with \`/blocking\` or \`/non-blocking\` (\`fail_on_needs_triage\` is enabled).`;
+    } else {
+      gateTitle = `0 blocking left (${notes.join(", ")}) \xB7 ${gateRoundSuffix}`;
+      gateSummary = `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.`;
+    }
+  } else if (currentRound === 0) {
+    statusHeadline = "### PR Truce \xB7 Waiting for initial review";
+    gateTitle = "Waiting for initial review";
+    gateSummary = pr.reviews.length > 0 || pr.threads.length > 0 ? "Waiting for initial human review (automated bot feedback only so far)." : "No human or bot review has been submitted yet.";
+  } else if (attention.waitingOn === "ready") {
+    statusHeadline = `### PR Truce \xB7 Round ${currentRound}/${config.max_rounds} \xB7 Ready to merge`;
+    gateTitle = notes.length > 0 ? `0 blocking left (${notes.join(", ")}) \xB7 ${roundLabel}` : `Ready to converge \xB7 ${roundLabel}`;
+    gateSummary = "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging.";
+  } else if (attention.waitingOn === "author") {
+    statusHeadline = `### PR Truce \xB7 Round ${currentRound}/${config.max_rounds} \xB7 Changes requested`;
+    gateTitle = `0 blocking threads left (changes requested) \xB7 ${roundLabel}`;
+    gateSummary = "No open blocking threads remain, but a reviewer still has an active request for changes.";
+  } else {
+    statusHeadline = `### PR Truce \xB7 Round ${currentRound}/${config.max_rounds} \xB7 Waiting on reviewer`;
+    gateTitle = notes.length > 0 ? `0 blocking left (${notes.join(", ")}) \xB7 ${roundLabel}` : `0 blocking left \xB7 Waiting on reviewer \xB7 ${roundLabel}`;
+    gateSummary = "All blocking review items are resolved; waiting on reviewer sign-off.";
   }
   const gate = {
     passed: gatePassed,
@@ -8525,6 +8941,9 @@ function evaluateConvergence(pr, config, options = {}) {
     scopeCreepThreads,
     pingPongThreads,
     aiSuppressedThreads,
+    activeChangeRequests,
+    bodyOnlyChangeRequests,
+    statusHeadline,
     circuitBreaker,
     gate
   };
@@ -8549,31 +8968,6 @@ function formatUtcTimestamp(iso) {
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
-function formatHeaderStatus(state, config) {
-  if (state.attention.waitingOn === "draft") {
-    return "### PR Truce \xB7 Draft";
-  }
-  if (!state.completeness.complete) {
-    return "### PR Truce \xB7 Incomplete data";
-  }
-  if (state.currentRound === 0) {
-    return "### PR Truce \xB7 Waiting for initial review";
-  }
-  const roundText = `Round ${state.currentRound}/${state.maxRounds}`;
-  if (config.circuit_breaker.enabled && state.circuitBreaker.tripped) {
-    return `### PR Truce \xB7 ${roundText} \xB7 Sync recommended`;
-  }
-  if (state.unresolvedBlocking.length > 0) {
-    return `### PR Truce \xB7 ${roundText} \xB7 ${state.unresolvedBlocking.length} blocking left`;
-  }
-  if (state.unresolvedNeedsTriage.length > 0) {
-    return `### PR Truce \xB7 ${roundText} \xB7 ${state.unresolvedNeedsTriage.length} to confirm`;
-  }
-  if (state.attention.waitingOn === "ready") {
-    return `### PR Truce \xB7 ${roundText} \xB7 Ready to merge`;
-  }
-  return `### PR Truce \xB7 ${roundText} \xB7 Waiting on reviewer`;
-}
 function formatNextLine(state) {
   const { waitingOn, actors, nextActors, reason } = state.attention;
   const mentions = formatActorList(actors);
@@ -8592,7 +8986,7 @@ function formatNextLine(state) {
 }
 function renderDashboard(state, config) {
   const lines = [DASHBOARD_MARKER];
-  lines.push(formatHeaderStatus(state, config));
+  lines.push(state.statusHeadline);
   lines.push("");
   const metaLines = [formatNextLine(state)];
   if (config.mode === "gate") {
@@ -8628,8 +9022,9 @@ function renderDashboard(state, config) {
     lines.push(`> Circuit breaker cleared via \`/sync-resolved\`${noteSuffix}`);
     lines.push("");
   }
-  if (state.unresolvedBlocking.length > 0) {
-    lines.push(`#### Must fix (${state.unresolvedBlocking.length})`);
+  const mustFixCount = state.unresolvedBlocking.length + state.bodyOnlyChangeRequests.length;
+  if (mustFixCount > 0) {
+    lines.push(`#### Must fix (${mustFixCount})`);
     for (const item of state.unresolvedBlocking) {
       const tag = item.label ? `\`${item.label}\` ` : "";
       const roundBadge = item.originRound > 1 ? ` _(Round ${item.originRound})_` : "";
@@ -8637,6 +9032,11 @@ function renderDashboard(state, config) {
       const deferNote = item.deferPending ? " _(defer pending \u2014 retry `/defer`)_" : "";
       lines.push(
         `- [ ] ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}${roundBadge}${pingPong}${deferNote}`
+      );
+    }
+    for (const rev of state.bodyOnlyChangeRequests) {
+      lines.push(
+        `- [ ] \`changes-requested\` ${extractSummary(rev.body)} \u2014 review by \`@${rev.authorLogin}\``
       );
     }
     lines.push("");
@@ -9079,7 +9479,7 @@ var BUILTIN_PATTERNS = [
     category: "Security",
     title: "Enforce authorization checks and sanitize untrusted input",
     ruleText: "Verify authentication and tenant/resource ownership on every endpoint, avoid logging secrets/tokens, and sanitize external inputs.",
-    keywords: /\b(?:auth[a-z]*|permissions?|rbac|tenants?|secrets?|tokens?|sanitiz[a-z]*|xss|csrf|injections?|leaks?|pii|credentials?|403)\b/i
+    keywords: /\b(?:auth|authn|authz|authenticat[a-z]*|authoriz[a-z]*|unauthoriz[a-z]*|unauthenticat[a-z]*|oauth[a-z]*|permissions?|rbac|tenants?|secrets?|tokens?|sanitiz[a-z]*|xss|csrf|injections?|leaks?|pii|credentials?|403)\b/i
   },
   {
     id: "db-query-perf",
@@ -9360,6 +9760,7 @@ ai_bot_policy:
     - claude[bot]
     - sourcery-ai[bot]
     - github-code-quality[bot]
+    - gemini-code-assist[bot]
 
 defer:
   enabled: true
@@ -9389,6 +9790,7 @@ export {
   DASHBOARD_MARKER,
   DEFAULT_CONFIG,
   DEFER_ERROR_MARKER,
+  classifyAiBotComment,
   classifyThread,
   computeAttentionState,
   computeRoundMilestones,
@@ -9397,12 +9799,14 @@ export {
   extractSummary,
   findDeferReceipt,
   formatDeferReceiptMarker,
+  formatDeferSourceMarker,
   generateAuditReport,
   inspectThreadDeferState,
   isAuthorizedForSeverityOverride,
   isAuthorizedToDefer,
   isBotAccount,
   isKnownBot,
+  isMetadataBadgeLine,
   isTrustedReceiptAuthor,
   mergeConfig,
   normalizeBotLogin,
@@ -9415,6 +9819,7 @@ export {
   renderReviewMarkdown,
   renderWorkflowTemplate,
   resolveThreadOriginRound,
+  stripNonSignalSections,
   stripQuotedAndFenced,
   validateConfigWarnings
 };

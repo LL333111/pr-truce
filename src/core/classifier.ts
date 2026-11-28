@@ -1,4 +1,12 @@
 import type { DeferConfig, ReviewThread, Severity, ThreadComment, TruceConfig } from "./types.js";
+import {
+  classifyAiBotComment,
+  isMetadataBadgeLine,
+  normalizeBotLogin,
+  stripNonSignalSections,
+} from "./ai-adapters.js";
+
+export { normalizeBotLogin } from "./ai-adapters.js";
 
 export interface ClassificationResult {
   severity: Severity;
@@ -17,17 +25,18 @@ export const DEFER_ERROR_MARKER = "<!-- pr-truce:defer-error -->";
 const DASHBOARD_COMMENT_MARKER = "<!-- pr-truce:dashboard -->";
 const DEFER_RECEIPT_RE = /<!--\s*pr-truce:deferred\s+issue=#(\d+)\s+url=(\S+)\s*-->/g;
 const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const TRUSTED_ACTION_BOT_LOGINS = new Set(["github-actions", "pr-truce"]);
 
 export function isBotAccount(login: string, isBotFlag: boolean): boolean {
   return isBotFlag || login.toLowerCase().endsWith("[bot]");
 }
 
-export function normalizeBotLogin(login: string): string {
-  return login.toLowerCase().replace(/\[bot\]$/, "");
-}
-
 export function formatDeferReceiptMarker(issueNumber: number, issueUrl: string): string {
   return `<!-- pr-truce:deferred issue=#${issueNumber} url=${issueUrl} -->`;
+}
+
+export function formatDeferSourceMarker(prNumber: number, threadId: string): string {
+  return `<!-- pr-truce:defer-source pr=${prNumber} thread=${threadId} -->`;
 }
 
 export function stripQuotedAndFenced(body: string): string {
@@ -39,18 +48,19 @@ export function stripQuotedAndFenced(body: string): string {
 
 export function isTrustedReceiptAuthor(
   comment: ThreadComment,
-  config?: TruceConfig,
+  _config?: TruceConfig,
   trustedActorLogin?: string,
 ): boolean {
   if (
     trustedActorLogin &&
-    comment.authorLogin.toLowerCase() === trustedActorLogin.toLowerCase()
+    normalizeBotLogin(comment.authorLogin) === normalizeBotLogin(trustedActorLogin)
   ) {
     return true;
   }
-  const isBot = isBotAccount(comment.authorLogin, comment.authorIsBot);
-  if (!isBot) return false;
-  return config ? !isKnownBot(comment.authorLogin, comment.authorIsBot, config) : true;
+  if (!isBotAccount(comment.authorLogin, comment.authorIsBot)) {
+    return false;
+  }
+  return TRUSTED_ACTION_BOT_LOGINS.has(normalizeBotLogin(comment.authorLogin));
 }
 
 export function findDeferReceipt(
@@ -185,30 +195,34 @@ const CONVENTIONAL_RE =
 // Bracket style: `[nit] ...`, `[blocking] ...`, `[P1] ...`, `[P2] ...`, `1. [P1] ...`
 const BRACKET_RE = /^\s*(?:[*_`>\-\s]*)(?:\d+\.\s+)?\[([^\]]{2,30})\]\s*[:\-—–]?\s*(.+)/;
 
-// Common AI reviewer badges (CodeRabbit, Cursor Bugbot, Qodo, etc.)
-// Use alphanumeric boundaries rather than \b so Markdown underscores like _Potential issue_: match.
-const AI_CRITICAL_BADGE_RE =
-  /(?:(?<![a-zA-Z0-9])(?:potential issue|critical|security|vulnerability|bug|error|race condition|data loss)(?![a-zA-Z0-9])|🔴|🚨)/i;
-const AI_EXPLICIT_NIT_BADGE_RE =
-  /^\s*[_*`>\s]*(?:🧹|🛠️|💡|📝|✨)?\s*(?:nitpick|nit|refactor suggestion|style suggestion|minor suggestion)(?![a-zA-Z0-9])/i;
-
 export function isKnownBot(login: string, _isBotFlag: boolean, config: TruceConfig): boolean {
   const norm = normalizeBotLogin(login);
   return config.ai_bot_policy.known_bots.some((bot) => normalizeBotLogin(bot) === norm);
 }
 
 export function extractSummary(body: string, maxLen = 88): string {
-  const lines = body
+  const signalBody = stripNonSignalSections(body);
+  const rawLines = signalBody
     .split(/\r?\n/)
     .map((line) => line.replace(/^>+\s?/, "").trim())
-    .filter((line) => line.length > 0 && !line.startsWith("<!--") && !line.startsWith("```"));
+    .filter((line) => line.length > 0);
 
-  const firstLine = (lines[0] ?? "(empty comment)")
+  let chosenLine = rawLines[0] ?? "";
+  if (rawLines.length > 1 && isMetadataBadgeLine(rawLines[0]!)) {
+    chosenLine = rawLines[1]!;
+  }
+
+  const cleanedLine = chosenLine
+    .replace(/<img\b[^>]*>/gi, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/^#{1,6}\s+/, "")
     .replace(/\*\*/g, "")
     .replace(/`/g, "")
     .replace(/\s+/g, " ")
     .trim();
 
+  const firstLine = cleanedLine || "(empty comment)";
   if (firstLine.length <= maxLen) return firstLine;
   return `${firstLine.slice(0, maxLen - 1).trimEnd()}…`;
 }
@@ -486,8 +500,9 @@ export function classifyThread(
     config.classification.non_blocking_prefixes.map((s) => s.toLowerCase()),
   );
 
-  // 2. Check inline global decoration anywhere in first line, e.g. `(non-blocking)`
-  const firstLine = root.body.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "";
+  // 2. Check inline global decoration anywhere in first signal line, e.g. `(non-blocking)`
+  const signalBody = stripNonSignalSections(root.body);
+  const firstLine = signalBody.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "";
   let severity: Severity | null = null;
   let label: string | null = null;
   let reason = "";
@@ -536,54 +551,90 @@ export function classifyThread(
     }
   }
 
-  // Check standalone parenthetical or informal phrases in the body
+  // Check standalone parenthetical or informal phrases in the signal body (outside code blocks & <details>)
   if (!severity) {
-    const bodyLower = root.body.toLowerCase();
+    const bodyLower = signalBody.toLowerCase();
     if (
-      /\((?:non-?blocking|optional)\)/i.test(root.body) ||
+      /\((?:non-?blocking|optional)\)/i.test(signalBody) ||
       /\bfeel free to ignore\b/i.test(bodyLower)
     ) {
       severity = "non_blocking";
       label = "non-blocking";
       reason = "Explicitly marked non-blocking/optional";
-    } else if (/\(blocking\)/i.test(root.body) || /\bmust fix\b/i.test(bodyLower)) {
+    } else if (/\(blocking\)/i.test(signalBody) || /\bmust fix\b/i.test(bodyLower)) {
       severity = "blocking";
       label = "blocking";
       reason = "Explicitly marked blocking/must-fix";
     }
   }
 
-  // 3. AI Bot Policy handling (only for known AI reviewers; critical/explicit blocking never downgraded)
+  // 3. AI Bot Policy handling (structured bot adapters; never guess blocking from free-text prose/code)
   if (isBotOrigin && config.ai_bot_policy.enabled) {
-    const looksExplicitNit = severity === "non_blocking" || AI_EXPLICIT_NIT_BADGE_RE.test(firstLine);
-    const looksCritical = AI_CRITICAL_BADGE_RE.test(root.body);
-
-    if (severity === "blocking") {
-      // Preserve explicit blocking classification
-    } else if (!looksExplicitNit && looksCritical) {
-      severity = "blocking";
-      label = label ?? "ai-issue";
-      reason = "AI reviewer flagged potential bug/security issue";
-    } else if (originRound > config.ai_bot_policy.max_rounds) {
-      return {
-        severity: "non_blocking",
-        label: label ?? "ai-capped",
-        reason: `AI reviewer exceeded max_rounds (${config.ai_bot_policy.max_rounds})`,
-        isBotOrigin: true,
-        isDeferred: false,
-        suppressedByAiCap: true,
-        summary,
-      };
-    } else if (config.ai_bot_policy.downgrade_nits) {
-      return {
-        severity: "non_blocking",
-        label: label ?? "ai-nit",
-        reason: "AI reviewer non-critical suggestion downgraded by ai_bot_policy",
-        isBotOrigin: true,
-        isDeferred: false,
-        suppressedByAiCap: false,
-        summary,
-      };
+    if (severity === "blocking" || severity === "non_blocking") {
+      // Preserve explicit conventional/bracket/parenthetical classification
+    } else {
+      const aiBadge = classifyAiBotComment(root.authorLogin, root.body);
+      if (aiBadge?.severity === "blocking") {
+        severity = "blocking";
+        label = aiBadge.label;
+        reason = aiBadge.reason;
+      } else if (originRound > config.ai_bot_policy.max_rounds) {
+        return {
+          severity: "non_blocking",
+          label: "ai-capped",
+          reason: `AI reviewer exceeded max_rounds (${config.ai_bot_policy.max_rounds})`,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || undefined,
+          suppressedByAiCap: true,
+          summary,
+        };
+      } else if (aiBadge?.severity === "non_blocking") {
+        if (config.ai_bot_policy.downgrade_nits) {
+          return {
+            severity: "non_blocking",
+            label: aiBadge.label,
+            reason: aiBadge.reason,
+            isBotOrigin: true,
+            isDeferred: false,
+            deferPending: deferPending || undefined,
+            suppressedByAiCap: false,
+            summary,
+          };
+        }
+        return {
+          severity: "needs_triage",
+          label: aiBadge.label,
+          reason: aiBadge.reason,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || undefined,
+          suppressedByAiCap: false,
+          summary,
+        };
+      } else if (aiBadge?.severity === "needs_triage") {
+        return {
+          severity: "needs_triage",
+          label: aiBadge.label,
+          reason: aiBadge.reason,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || undefined,
+          suppressedByAiCap: false,
+          summary,
+        };
+      } else {
+        return {
+          severity: "needs_triage",
+          label: "needs-triage",
+          reason: "AI reviewer comment without a recognized severity badge — reply /blocking or /non-blocking to confirm",
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || undefined,
+          suppressedByAiCap: false,
+          summary,
+        };
+      }
     }
   }
 

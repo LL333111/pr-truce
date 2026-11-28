@@ -110,7 +110,7 @@ jobs:
 
 - **三档诚实分类**：首屏直接展开 **Must fix（必改项）** 和 **Needs confirmation（未标注人类 `COMMENTED` 评论，防漏真 bug）**，同时折叠 `nit:` / AI 降噪建议、已延期项和已解决项。
 - **可靠幂等的 `/defer`**：只有权限符合（默认线程评审者或仓内维护者）且 Follow-up Issue 创建成功后，才将该线程标为已延期并附 Issue 链接；重试同一指令不会重复建单。
-- **AI Bot 降噪封顶**：自动降级风格类 nit，并在第 2 轮后封顶 CodeRabbit / Cursor Bugbot / Copilot / Codex / Claude 等 AI Reviewer 的非致命新评论。
+- **AI Bot 降噪封顶**：自动降级风格类 nit，并在第 2 轮后封顶 CodeRabbit / Cursor Bugbot / Copilot / Gemini Code Assist / Codex / Claude 等 AI Reviewer 的非致命新评论。
 - **可选 3 轮熔断器**：默认关闭以降低首次试用摩擦；设置 `circuit_breaker.enabled: true` 后可提示超时轮次和拉锯线程。
 - **时效与完整性提示**：摘要底部明确标注上次核对 UTC 时间、API 分页是否完整以及 `/truce` 手动刷新提示（GitHub Actions 不会因单独点击 Resolve conversation 而触发重跑）。
 

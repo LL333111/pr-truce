@@ -8,7 +8,7 @@ import type {
   ReviewThread,
   ThreadComment,
 } from "../core/types.js";
-import { extractSummary } from "../core/classifier.js";
+import { extractSummary, formatDeferSourceMarker } from "../core/classifier.js";
 
 export interface GitHubClientOptions {
   token?: string;
@@ -61,7 +61,6 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
           commit {
             oid
             committedDate
-            pushedDate
             author { user { login } }
           }
         }
@@ -135,7 +134,6 @@ query PrTruceCommitsPage($owner: String!, $repo: String!, $number: Int!, $after:
           commit {
             oid
             committedDate
-            pushedDate
             author { user { login } }
           }
         }
@@ -263,7 +261,6 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
             commit {
               oid
               committedDate
-              pushedDate
               author { user { login } }
             }
           }
@@ -916,6 +913,49 @@ export class GitHubClient {
     return { id: created.id, updated: false };
   }
 
+  async findExistingDeferIssue(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    threadId: string,
+    labels: string[] = [],
+  ): Promise<{ number: number; url: string } | null> {
+    const marker = formatDeferSourceMarker(prNumber, threadId);
+    const labelParam = labels[0] ? `&labels=${encodeURIComponent(labels[0])}` : "";
+    const MAX_ISSUE_PAGES = 5;
+
+    for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
+      const issues = await this.rest<unknown>(
+        "GET",
+        `/repos/${owner}/${repo}/issues?state=all&per_page=100&sort=created&direction=desc&page=${page}${labelParam}`,
+      );
+      if (!Array.isArray(issues)) {
+        break;
+      }
+      for (const item of issues as Array<{
+        number?: unknown;
+        html_url?: unknown;
+        body?: unknown;
+        pull_request?: unknown;
+      }>) {
+        if (item.pull_request !== undefined) continue;
+        if (
+          typeof item.body === "string" &&
+          item.body.includes(marker) &&
+          typeof item.number === "number" &&
+          typeof item.html_url === "string"
+        ) {
+          return { number: item.number, url: item.html_url };
+        }
+      }
+      if (issues.length < 100) {
+        break;
+      }
+    }
+
+    return null;
+  }
+
   async createDeferIssue(
     owner: string,
     repo: string,
@@ -925,7 +965,14 @@ export class GitHubClient {
     requestedBy: string,
     customTitle?: string,
     labels: string[] = [],
-  ): Promise<{ number: number; url: string }> {
+  ): Promise<{ number: number; url: string; existed: boolean }> {
+    const existing = await this.findExistingDeferIssue(owner, repo, prNumber, thread.id, labels).catch(
+      () => null,
+    );
+    if (existing) {
+      return { number: existing.number, url: existing.url, existed: true };
+    }
+
     const root = thread.comments[0];
     const loc = thread.line ? `${thread.path}:${thread.line}` : thread.path;
     const title =
@@ -948,6 +995,7 @@ export class GitHubClient {
       "",
       "---",
       "_Created automatically by **PR Truce** to keep PR reviews converging._",
+      formatDeferSourceMarker(prNumber, thread.id),
     ];
     const bodyText = bodyLines.filter((l): l is string => l !== null).join("\n");
 
@@ -968,7 +1016,7 @@ export class GitHubClient {
       },
     );
 
-    return { number: issue.number, url: issue.html_url };
+    return { number: issue.number, url: issue.html_url, existed: false };
   }
 
   async replyToReviewComment(

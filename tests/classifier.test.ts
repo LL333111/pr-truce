@@ -3,6 +3,7 @@ import {
   classifyThread,
   DEFER_ERROR_MARKER,
   DEFAULT_CONFIG,
+  extractSummary,
   formatDeferReceiptMarker,
   isAuthorizedToDefer,
   mergeConfig,
@@ -505,5 +506,213 @@ describe("classifyThread", () => {
     expect(patDeferred.severity).toBe("non_blocking");
     expect(patDeferred.isDeferred).toBe(true);
     expect(patDeferred.deferredIssueNumber).toBe(77);
+  });
+
+  it("classifies modern CodeRabbit, Gemini Code Assist, Cursor, and generic AI bot comments via structured badges only", () => {
+    // CodeRabbit new format: Major -> blocking
+    const crMajor = classifyThread(
+      makeThread(
+        "**🟠 Major** · **Functional Correctness** · **Quick win**\n\nRace condition when saving session state.",
+        { author: "coderabbitai[bot]", isBot: true },
+      ),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(crMajor.severity).toBe("blocking");
+    expect(crMajor.label).toBe("ai-major");
+    expect(crMajor.summary).toBe("Race condition when saving session state.");
+
+    // CodeRabbit Critical stays blocking even after ai_bot_policy.max_rounds (Round 3)
+    const crCriticalR3 = classifyThread(
+      makeThread("**🔴 Critical** · **Security**\n\nUnvalidated redirect URL.", {
+        author: "coderabbitai[bot]",
+        isBot: true,
+      }),
+      3,
+      DEFAULT_CONFIG,
+    );
+    expect(crCriticalR3.severity).toBe("blocking");
+    expect(crCriticalR3.label).toBe("ai-critical");
+    expect(crCriticalR3.suppressedByAiCap).toBe(false);
+
+    // CodeRabbit Minor in "Security & privacy" category with "error"/"bug" inside code block & <details> prompt -> MUST remain non_blocking!
+    const crMinorSecurityWithPrompt = classifyThread(
+      makeThread(
+        [
+          "**🟡 Minor** · **Security & privacy** · **Quick win**",
+          "",
+          "Consider tightening error message phrasing.",
+          "",
+          "```ts",
+          "// bug: check error handling",
+          "```",
+          "",
+          "<details>",
+          "<summary>🤖 Prompt for AI Agents</summary>",
+          "",
+          "Verify this potential issue and security bug in auth flow.",
+          "</details>",
+        ].join("\n"),
+        { author: "coderabbitai[bot]", isBot: true },
+      ),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(crMinorSecurityWithPrompt.severity).toBe("non_blocking");
+    expect(crMinorSecurityWithPrompt.label).toBe("ai-minor");
+
+    // CodeRabbit Major with Trivial effort -> effort must NOT downgrade Major!
+    const crMajorTrivialEffort = classifyThread(
+      makeThread("**🟠 Major** · **Maintainability** · **Trivial**\n\nMissing null check.", {
+        author: "coderabbitai[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(crMajorTrivialEffort.severity).toBe("blocking");
+    expect(crMajorTrivialEffort.label).toBe("ai-major");
+
+    // CodeRabbit Trivial -> non_blocking
+    const crTrivial = classifyThread(
+      makeThread("**🔵 Trivial** · **Style**\n\nExtra blank line.", {
+        author: "coderabbitai[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(crTrivial.severity).toBe("non_blocking");
+    expect(crTrivial.label).toBe("ai-trivial");
+
+    // CodeRabbit legacy pipe format
+    expect(
+      classifyThread(
+        makeThread("_⚠️ Potential issue_ | _🟠 Major_\n\nMemory leak on reconnect.", {
+          author: "coderabbitai[bot]",
+          isBot: true,
+        }),
+        1,
+        DEFAULT_CONFIG,
+      ).severity,
+    ).toBe("blocking");
+
+    expect(
+      classifyThread(
+        makeThread("_⚠️ Potential issue_ | _🟡 Minor_\n\nPrefer const for immutable ref.", {
+          author: "coderabbitai[bot]",
+          isBot: true,
+        }),
+        1,
+        DEFAULT_CONFIG,
+      ).severity,
+    ).toBe("non_blocking");
+
+    // Gemini Code Assist badges
+    const geminiHigh = classifyThread(
+      makeThread(
+        "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nMissing bounds check on array index.",
+        { author: "gemini-code-assist[bot]", isBot: true },
+      ),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(geminiHigh.severity).toBe("blocking");
+    expect(geminiHigh.label).toBe("ai-high");
+    expect(geminiHigh.summary).toBe("Missing bounds check on array index.");
+
+    const geminiCritical = classifyThread(
+      makeThread('<img src="x" alt="critical">\n\nSQL injection risk.', {
+        author: "gemini-code-assist[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(geminiCritical.severity).toBe("blocking");
+
+    const geminiMedium = classifyThread(
+      makeThread("![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nCheck timeout handling.", {
+        author: "gemini-code-assist[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(geminiMedium.severity).toBe("needs_triage");
+
+    const geminiLow = classifyThread(
+      makeThread("![low](https://www.gstatic.com/codereviewagent/low-priority.svg)\n\nUnused import.", {
+        author: "gemini-code-assist[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(geminiLow.severity).toBe("non_blocking");
+
+    // Unrecognized AI bot comment mentioning "bug workaround" without badge -> needs_triage in R1, ai-capped in R3
+    const copilotR1 = classifyThread(
+      makeThread("You could simplify this bug workaround using Array.from.", {
+        author: "copilot-pull-request-reviewer[bot]",
+        isBot: true,
+      }),
+      1,
+      DEFAULT_CONFIG,
+    );
+    expect(copilotR1.severity).toBe("needs_triage");
+
+    const copilotR3 = classifyThread(
+      makeThread("You could simplify this bug workaround using Array.from.", {
+        author: "copilot-pull-request-reviewer[bot]",
+        isBot: true,
+      }),
+      3,
+      DEFAULT_CONFIG,
+    );
+    expect(copilotR3.severity).toBe("non_blocking");
+    expect(copilotR3.suppressedByAiCap).toBe(true);
+
+    // extractSummary skips pure metadata header lines and strips <img> tags
+    expect(
+      extractSummary('<img src="badge.svg" alt="high" />\nActual problem description here.'),
+    ).toBe("Actual problem description here.");
+  });
+
+  it("rejects defer receipts authored by unrelated third-party bots", () => {
+    const spoofedByThirdPartyBot = classifyThread(
+      makeThread("blocking: verify token expiry", {
+        replies: [
+          {
+            author: "dependabot[bot]",
+            isBot: true,
+            body: formatDeferReceiptMarker(123, "https://github.com/acme/demo/issues/123"),
+          },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+    );
+    expect(spoofedByThirdPartyBot.severity).toBe("blocking");
+    expect(spoofedByThirdPartyBot.isDeferred).toBe(false);
+
+    const acceptedByActionBot = classifyThread(
+      makeThread("blocking: verify token expiry", {
+        replies: [
+          {
+            author: "github-actions[bot]",
+            isBot: true,
+            body: formatDeferReceiptMarker(124, "https://github.com/acme/demo/issues/124"),
+          },
+        ],
+      }),
+      1,
+      DEFAULT_CONFIG,
+      "alice",
+    );
+    expect(acceptedByActionBot.severity).toBe("non_blocking");
+    expect(acceptedByActionBot.isDeferred).toBe(true);
+    expect(acceptedByActionBot.deferredIssueNumber).toBe(124);
   });
 });

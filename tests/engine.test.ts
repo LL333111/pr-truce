@@ -638,4 +638,135 @@ describe("evaluateConvergence", () => {
     const stillTripped = evaluateConvergence(blockingPr, strictTriageCfg);
     expect(stillTripped.circuitBreaker.tripped).toBe(true);
   });
+
+  it("reports consistent status for bot-only blocking items, bot-only nits, body-only CHANGES_REQUESTED, and empty-body CHANGES_REQUESTED", () => {
+    // 1. Bot-only blocking review (currentRound === 0): gate fails and header/summary do NOT say Waiting for initial review
+    const botBlockingPr = basePr({
+      reviews: [
+        {
+          id: "r-bot",
+          authorLogin: "coderabbitai[bot]",
+          authorIsBot: true,
+          state: "COMMENTED",
+          submittedAt: "2026-11-20T09:30:00Z",
+          body: "",
+        },
+      ],
+      threads: [
+        {
+          id: "t-bot-major",
+          path: "src/limit.ts",
+          line: 14,
+          isResolved: false,
+          comments: [
+            {
+              id: "cb1",
+              authorLogin: "coderabbitai[bot]",
+              authorIsBot: true,
+              body: "**🟠 Major** · **Functional Correctness** · **Quick win**\n\nFix potential race condition.",
+              createdAt: "2026-11-20T09:30:00Z",
+            },
+          ],
+        },
+      ],
+    });
+
+    const botBlockingState = evaluateConvergence(botBlockingPr, mergeConfig({ mode: "gate" }));
+    expect(botBlockingState.currentRound).toBe(0);
+    expect(botBlockingState.gate.passed).toBe(false);
+    expect(botBlockingState.attention.waitingOn).toBe("author");
+    expect(botBlockingState.statusHeadline).toBe("### PR Truce · 1 blocking left");
+    expect(botBlockingState.gate.summary).not.toContain("No human or bot review");
+
+    const botBlockingDash = renderDashboard(botBlockingState, mergeConfig({ mode: "gate" }));
+    expect(botBlockingDash).toContain("### PR Truce · 1 blocking left");
+    expect(botBlockingDash).not.toContain("Waiting for initial review");
+    expect(botBlockingDash).toContain("#### Must fix (1)");
+
+    // 2. Bot-only nit review (currentRound === 0): gate summary notes automated bot feedback only
+    const botNitPr = basePr({
+      reviews: [
+        {
+          id: "r-bot-nit",
+          authorLogin: "coderabbitai[bot]",
+          authorIsBot: true,
+          state: "COMMENTED",
+          submittedAt: "2026-11-20T09:30:00Z",
+          body: "",
+        },
+      ],
+      threads: [
+        {
+          id: "t-bot-minor",
+          path: "src/limit.ts",
+          line: 20,
+          isResolved: false,
+          comments: [
+            {
+              id: "cb2",
+              authorLogin: "coderabbitai[bot]",
+              authorIsBot: true,
+              body: "**🟡 Minor** · **Style**\n\nConsider renaming variable.",
+              createdAt: "2026-11-20T09:30:00Z",
+            },
+          ],
+        },
+      ],
+    });
+    const botNitState = evaluateConvergence(botNitPr, mergeConfig({ mode: "gate" }));
+    expect(botNitState.gate.passed).toBe(true);
+    expect(botNitState.gate.summary).toContain("automated bot feedback only");
+    expect(botNitState.gate.summary).not.toContain("No human or bot review");
+
+    // 3. Body-only CHANGES_REQUESTED review (0 inline threads, non-empty review body): fails gate and surfaces under Must fix
+    const bodyOnlyPr = basePr({
+      reviews: [
+        {
+          id: "r-body-only",
+          authorLogin: "bob",
+          authorIsBot: false,
+          state: "CHANGES_REQUESTED",
+          submittedAt: "2026-11-20T10:00:00Z",
+          body: "Please add integration tests for rate-limit burst recovery.",
+        },
+      ],
+      threads: [],
+    });
+
+    const bodyOnlyState = evaluateConvergence(bodyOnlyPr, mergeConfig({ mode: "gate" }));
+    expect(bodyOnlyState.bodyOnlyChangeRequests).toHaveLength(1);
+    expect(bodyOnlyState.gate.passed).toBe(false);
+    expect(bodyOnlyState.attention.waitingOn).toBe("author");
+    expect(bodyOnlyState.statusHeadline).toContain("1 blocking left");
+
+    const bodyOnlyDash = renderDashboard(bodyOnlyState, mergeConfig({ mode: "gate" }));
+    expect(bodyOnlyDash).toContain("### PR Truce · Round 1/3 · 1 blocking left");
+    expect(bodyOnlyDash).toContain("**Next:** Waiting on author");
+    expect(bodyOnlyDash).toContain("#### Must fix (1)");
+    expect(bodyOnlyDash).toContain("Please add integration tests for rate-limit burst recovery.");
+    expect(bodyOnlyDash).not.toContain("Ready to converge");
+
+    // 4. Empty-body CHANGES_REQUESTED with 0 unresolved threads: header & gate reflect active change request consistently
+    const emptyBodyChangesPr = basePr({
+      reviews: [
+        {
+          id: "r-empty-cr",
+          authorLogin: "bob",
+          authorIsBot: false,
+          state: "CHANGES_REQUESTED",
+          submittedAt: "2026-11-20T10:00:00Z",
+          body: "",
+        },
+      ],
+      threads: [],
+    });
+
+    const emptyCrState = evaluateConvergence(emptyBodyChangesPr, mergeConfig({ mode: "gate" }));
+    expect(emptyCrState.bodyOnlyChangeRequests).toHaveLength(0);
+    expect(emptyCrState.gate.passed).toBe(true);
+    expect(emptyCrState.attention.waitingOn).toBe("author");
+    expect(emptyCrState.statusHeadline).toContain("Changes requested");
+    expect(emptyCrState.gate.title).toContain("0 blocking threads left (changes requested)");
+    expect(emptyCrState.gate.title).not.toContain("Ready to converge");
+  });
 });

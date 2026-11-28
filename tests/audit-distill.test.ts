@@ -301,4 +301,69 @@ gate:
     expect(renderAuditMarkdown(report)).toContain("5+ reply ping-pong threads");
     expect(renderAuditSvg(report)).toContain("5+ reply threads");
   });
+
+  it("does not match 'author' or 'authoring' as security-auth while still matching authentication/authorization", () => {
+    const prs = [
+      {
+        owner: "acme",
+        repo: "demo",
+        number: 3,
+        title: "docs: authoring guide",
+        url: "https://github.com/acme/demo/pull/3",
+        authorLogin: "alice",
+        state: "MERGED" as const,
+        isDraft: false,
+        createdAt: "2026-11-20T09:00:00Z",
+        headSha: "sha3",
+        labels: [],
+        requestedReviewers: [],
+        commits: [],
+        reviews: [],
+        issueComments: [],
+        threads: [
+          {
+            id: "t-author1",
+            path: "docs/a.md",
+            isResolved: true,
+            comments: [
+              { id: "1", authorLogin: "bob", authorIsBot: false, authorAssociation: "MEMBER", body: "Improve authoring workflow docs.", createdAt: "2026-11-20T10:00:00Z" },
+            ],
+          },
+          {
+            id: "t-author2",
+            path: "docs/b.md",
+            isResolved: true,
+            comments: [
+              { id: "2", authorLogin: "bob", authorIsBot: false, authorAssociation: "MEMBER", body: "Mention the author guidelines here.", createdAt: "2026-11-20T10:01:00Z" },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const falseCheck = distillRulesFromPrs("acme/demo", prs, { minOccurrences: 2 });
+    expect(falseCheck.rules.map((r) => r.id)).not.toContain("security-auth");
+
+    prs[0]!.threads.push(
+      {
+        id: "t-auth1",
+        path: "src/api.ts",
+        isResolved: true,
+        comments: [
+          { id: "3", authorLogin: "bob", authorIsBot: false, authorAssociation: "MEMBER", body: "Verify authentication before reading user profile.", createdAt: "2026-11-20T10:02:00Z" },
+        ],
+      },
+      {
+        id: "t-auth2",
+        path: "src/admin.ts",
+        isResolved: true,
+        comments: [
+          { id: "4", authorLogin: "bob", authorIsBot: false, authorAssociation: "MEMBER", body: "Enforce authorization on admin route.", createdAt: "2026-11-20T10:03:00Z" },
+        ],
+      },
+    );
+
+    const trueCheck = distillRulesFromPrs("acme/demo", prs, { minOccurrences: 2 });
+    expect(trueCheck.rules.map((r) => r.id)).toContain("security-auth");
+  });
 });

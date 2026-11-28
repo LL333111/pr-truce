@@ -219,6 +219,9 @@ export interface ConvergenceState {
   scopeCreepThreads: ClassifiedThread[];
   pingPongThreads: ClassifiedThread[];
   aiSuppressedThreads: ClassifiedThread[];
+  activeChangeRequests: ReviewSnapshot[];
+  bodyOnlyChangeRequests: ReviewSnapshot[];
+  statusHeadline: string;
   circuitBreaker: CircuitBreakerState;
   gate: GateVerdict;
 }

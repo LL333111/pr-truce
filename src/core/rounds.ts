@@ -192,6 +192,7 @@ export function computeAttentionState(
   unresolvedBlocking: ClassifiedThread[],
   config: TruceConfig,
   unresolvedNeedsTriage: ClassifiedThread[] = [],
+  bodyOnlyChangeRequestsCount = 0,
 ): AttentionState {
   if (pr.isDraft) {
     return {
@@ -268,8 +269,35 @@ export function computeAttentionState(
     };
   }
 
-  // No reviews yet -> waiting on reviewers
+  // No human reviews yet -> check if bot reviews already surfaced blocking/triage items
   if (milestones.length === 0) {
+    if (unresolvedBlocking.length > 0) {
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        nextActors: candidateReviewers,
+        reason: `${unresolvedBlocking.length} must-fix item(s) waiting on author (before initial human review)`,
+      };
+    }
+    if (unresolvedNeedsTriage.length > 0) {
+      const authorRepliedLastOnTriage = unresolvedNeedsTriage.every((ct) => {
+        const lastComment = ct.thread.comments[ct.thread.comments.length - 1];
+        return lastComment?.authorLogin.toLowerCase() === authorLower;
+      });
+      if (authorRepliedLastOnTriage) {
+        return {
+          waitingOn: "reviewer",
+          actors: candidateReviewers,
+          reason: "Author replied on unconfirmed thread(s); awaiting reviewer confirmation",
+        };
+      }
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        nextActors: candidateReviewers,
+        reason: `${unresolvedNeedsTriage.length} unconfirmed thread(s) need response or classification`,
+      };
+    }
     return {
       waitingOn: "reviewer",
       actors: candidateReviewers,
@@ -306,14 +334,15 @@ export function computeAttentionState(
     };
   }
 
-  if (unresolvedBlocking.length > 0 || hasActiveRequestChanges) {
+  const totalBlockingCount = unresolvedBlocking.length + bodyOnlyChangeRequestsCount;
+  if (totalBlockingCount > 0 || hasActiveRequestChanges) {
     return {
       waitingOn: "author",
       actors: [pr.authorLogin],
       nextActors: candidateReviewers,
       reason:
-        unresolvedBlocking.length > 0
-          ? `${unresolvedBlocking.length} must-fix item(s) waiting on author`
+        totalBlockingCount > 0
+          ? `${totalBlockingCount} must-fix item(s) waiting on author`
           : "Changes requested by reviewer",
     };
   }

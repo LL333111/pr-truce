@@ -111,6 +111,7 @@ ai_bot_policy:
     - claude[bot]
     - sourcery-ai[bot]
     - github-code-quality[bot]
+    - gemini-code-assist[bot]
 
 defer:
   enabled: true

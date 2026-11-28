@@ -49,6 +49,7 @@ export const DEFAULT_CONFIG: TruceConfig = {
       "claude[bot]",
       "sourcery-ai[bot]",
       "github-code-quality[bot]",
+      "gemini-code-assist[bot]",
     ],
   },
   defer: {

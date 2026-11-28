@@ -4,6 +4,7 @@ import type {
   ConvergenceState,
   GateVerdict,
   PullRequestSnapshot,
+  ReviewSnapshot,
   SnapshotCompleteness,
   TruceConfig,
 } from "./types.js";
@@ -231,6 +232,48 @@ export function evaluateConvergence(
     };
   }
 
+  // Track active CHANGES_REQUESTED reviews (including body-only reviews with no inline threads)
+  const authorLower = pr.authorLogin.toLowerCase();
+  const latestDecisiveReviewByReviewer = new Map<string, { review: ReviewSnapshot; at: number }>();
+  for (const r of pr.reviews) {
+    if (r.authorLogin.toLowerCase() === authorLower) continue;
+    if (
+      isBotAccount(r.authorLogin, r.authorIsBot) ||
+      isKnownBot(r.authorLogin, r.authorIsBot, config)
+    ) {
+      continue;
+    }
+    if (r.state !== "APPROVED" && r.state !== "CHANGES_REQUESTED") continue;
+    const ms = toMs(r.submittedAt);
+    const key = r.authorLogin.toLowerCase();
+    const prev = latestDecisiveReviewByReviewer.get(key);
+    if (!prev || ms >= prev.at) {
+      latestDecisiveReviewByReviewer.set(key, { review: r, at: ms });
+    }
+  }
+
+  const activeChangeRequests: ReviewSnapshot[] = [];
+  for (const entry of latestDecisiveReviewByReviewer.values()) {
+    if (entry.review.state === "CHANGES_REQUESTED") {
+      activeChangeRequests.push(entry.review);
+    }
+  }
+
+  const bodyOnlyChangeRequests = activeChangeRequests.filter((rev) => {
+    if (rev.body.trim().length === 0) return false;
+    const revMs = toMs(rev.submittedAt);
+    const revAuthorLower = rev.authorLogin.toLowerCase();
+    const hasInlineThread = pr.threads.some((t) => {
+      const root = t.comments[0];
+      if (!root) return false;
+      return (
+        root.authorLogin.toLowerCase() === revAuthorLower &&
+        Math.abs(toMs(root.createdAt) - revMs) <= 60_000
+      );
+    });
+    return !hasInlineThread;
+  });
+
   // Compute Attention Set
   const attention = computeAttentionState(
     pr,
@@ -238,10 +281,12 @@ export function evaluateConvergence(
     unresolvedBlocking,
     config,
     unresolvedNeedsTriage,
+    bodyOnlyChangeRequests.length,
   );
 
-  // Compute Gate Verdict
-  const blockingClear = unresolvedBlocking.length === 0;
+  // Compute Unified Status Headline & Gate Verdict from one single source of truth
+  const blockingCount = unresolvedBlocking.length + bodyOnlyChangeRequests.length;
+  const blockingClear = blockingCount === 0;
   const triageBlocksGate =
     config.gate.fail_on_needs_triage && unresolvedNeedsTriage.length > 0;
   const breakerBlocksGate =
@@ -251,49 +296,100 @@ export function evaluateConvergence(
 
   const roundLabel =
     currentRound === 0 ? "Waiting for initial review" : `Round ${currentRound}/${config.max_rounds}`;
+  const roundPrefix = currentRound === 0 ? "" : `Round ${currentRound}/${config.max_rounds} · `;
 
+  const notes: string[] = [];
+  if (unresolvedNeedsTriage.length > 0) {
+    notes.push(`${unresolvedNeedsTriage.length} awaiting confirmation`);
+  }
+  if (unresolvedNonBlocking.length > 0) {
+    notes.push(
+      `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`,
+    );
+  }
+  if (deferredThreads.length > 0) {
+    notes.push(`${deferredThreads.length} deferred`);
+  }
+
+  let statusHeadline: string;
   let gateTitle: string;
   let gateSummary: string;
 
-  if (!completeness.complete) {
+  if (pr.isDraft) {
+    statusHeadline = "### PR Truce · Draft";
+    gateTitle = blockingClear ? "Draft PR" : `${blockingCount} blocking item(s) left · Draft`;
+    gateSummary = blockingClear
+      ? "PR is in draft mode."
+      : `PR is in draft mode with ${blockingCount} blocking item(s) remaining.`;
+  } else if (!completeness.complete) {
+    statusHeadline = "### PR Truce · Incomplete data";
     gateTitle = `Incomplete PR data (${completeness.truncatedSections.join(", ")}) — comment /truce to retry`;
     gateSummary =
       "PR Truce could not fetch the full review history because one or more GitHub API sections were truncated. Comment `/truce` to retry before relying on this gate.";
+  } else if (!blockingClear) {
+    statusHeadline =
+      config.circuit_breaker.enabled && circuitBreaker.tripped
+        ? `### PR Truce · ${roundPrefix}Sync recommended`
+        : `### PR Truce · ${roundPrefix}${blockingCount} blocking left`;
+    const extra =
+      unresolvedNeedsTriage.length > 0 ? ` · ${unresolvedNeedsTriage.length} to confirm` : "";
+    const gateRoundSuffix = currentRound === 0 ? "Pre-review" : roundLabel;
+    gateTitle = `${blockingCount} blocking item(s) left${extra} · ${gateRoundSuffix}`;
+    gateSummary =
+      bodyOnlyChangeRequests.length > 0 && unresolvedBlocking.length === 0
+        ? "Address the reviewer's requested changes and request re-review."
+        : `Resolve the remaining ${blockingCount} blocking item(s) — or reply \`/defer\` / \`/non-blocking\` where appropriate.`;
+  } else if (config.circuit_breaker.enabled && circuitBreaker.tripped) {
+    statusHeadline = `### PR Truce · ${roundPrefix}Sync recommended`;
+    if (breakerBlocksGate) {
+      gateTitle = `Circuit breaker tripped · Sync needed (${roundLabel})`;
+      gateSummary =
+        "Sync alignment is required to clear the circuit breaker (`fail_on_circuit_breaker` is enabled).";
+    } else {
+      gateTitle =
+        notes.length > 0
+          ? `0 blocking left (${notes.join(", ")}) · ${roundLabel}`
+          : `Sync recommended · ${roundLabel}`;
+      gateSummary =
+        "No blocking items remain, though the optional review circuit breaker tripped; post `/sync-resolved` after aligning.";
+    }
+  } else if (unresolvedNeedsTriage.length > 0) {
+    statusHeadline = `### PR Truce · ${roundPrefix}${unresolvedNeedsTriage.length} to confirm`;
+    const gateRoundSuffix = currentRound === 0 ? "Pre-review" : roundLabel;
+    if (triageBlocksGate) {
+      gateTitle = `${unresolvedNeedsTriage.length} thread(s) awaiting confirmation · ${gateRoundSuffix}`;
+      gateSummary = `Confirm the remaining ${unresolvedNeedsTriage.length} unlabeled thread(s) with \`/blocking\` or \`/non-blocking\` (\`fail_on_needs_triage\` is enabled).`;
+    } else {
+      gateTitle = `0 blocking left (${notes.join(", ")}) · ${gateRoundSuffix}`;
+      gateSummary = `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.`;
+    }
   } else if (currentRound === 0) {
+    statusHeadline = "### PR Truce · Waiting for initial review";
     gateTitle = "Waiting for initial review";
-    gateSummary = "No human or bot review has been submitted yet.";
-  } else if (gatePassed) {
-    const notes: string[] = [];
-    if (unresolvedNeedsTriage.length > 0) {
-      notes.push(`${unresolvedNeedsTriage.length} awaiting confirmation`);
-    }
-    if (unresolvedNonBlocking.length > 0) {
-      notes.push(
-        `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`,
-      );
-    }
-    if (deferredThreads.length > 0) {
-      notes.push(`${deferredThreads.length} deferred`);
-    }
+    gateSummary =
+      pr.reviews.length > 0 || pr.threads.length > 0
+        ? "Waiting for initial human review (automated bot feedback only so far)."
+        : "No human or bot review has been submitted yet.";
+  } else if (attention.waitingOn === "ready") {
+    statusHeadline = `### PR Truce · Round ${currentRound}/${config.max_rounds} · Ready to merge`;
     gateTitle =
       notes.length > 0
         ? `0 blocking left (${notes.join(", ")}) · ${roundLabel}`
         : `Ready to converge · ${roundLabel}`;
     gateSummary =
-      unresolvedNeedsTriage.length > 0
-        ? `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.`
-        : "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging.";
-  } else if (triageBlocksGate && blockingClear && !breakerBlocksGate) {
-    gateTitle = `${unresolvedNeedsTriage.length} thread(s) awaiting confirmation · ${roundLabel}`;
-    gateSummary = `Confirm the remaining ${unresolvedNeedsTriage.length} unlabeled thread(s) with \`/blocking\` or \`/non-blocking\` (\`fail_on_needs_triage\` is enabled).`;
-  } else if (breakerBlocksGate && blockingClear) {
-    gateTitle = `Circuit breaker tripped · Sync needed (${roundLabel})`;
-    gateSummary = "Sync alignment is required to clear the circuit breaker (`fail_on_circuit_breaker` is enabled).";
+      "All blocking review items are resolved. Non-blocking suggestions and nits do not block merging.";
+  } else if (attention.waitingOn === "author") {
+    statusHeadline = `### PR Truce · Round ${currentRound}/${config.max_rounds} · Changes requested`;
+    gateTitle = `0 blocking threads left (changes requested) · ${roundLabel}`;
+    gateSummary =
+      "No open blocking threads remain, but a reviewer still has an active request for changes.";
   } else {
-    const extra =
-      unresolvedNeedsTriage.length > 0 ? ` · ${unresolvedNeedsTriage.length} to confirm` : "";
-    gateTitle = `${unresolvedBlocking.length} blocking item(s) left${extra} · ${roundLabel}`;
-    gateSummary = `Resolve the remaining ${unresolvedBlocking.length} blocking item(s) — or reply \`/defer\` / \`/non-blocking\` where appropriate.`;
+    statusHeadline = `### PR Truce · Round ${currentRound}/${config.max_rounds} · Waiting on reviewer`;
+    gateTitle =
+      notes.length > 0
+        ? `0 blocking left (${notes.join(", ")}) · ${roundLabel}`
+        : `0 blocking left · Waiting on reviewer · ${roundLabel}`;
+    gateSummary = "All blocking review items are resolved; waiting on reviewer sign-off.";
   }
 
   const gate: GateVerdict = {
@@ -326,6 +422,9 @@ export function evaluateConvergence(
     scopeCreepThreads,
     pingPongThreads,
     aiSuppressedThreads,
+    activeChangeRequests,
+    bodyOnlyChangeRequests,
+    statusHeadline,
     circuitBreaker,
     gate,
   };

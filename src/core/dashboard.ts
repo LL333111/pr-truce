@@ -1,4 +1,5 @@
 import type { ClassifiedThread, ConvergenceState, TruceConfig } from "./types.js";
+import { extractSummary } from "./classifier.js";
 
 export const DASHBOARD_MARKER = "<!-- pr-truce:dashboard -->";
 
@@ -26,33 +27,6 @@ function formatUtcTimestamp(iso: string): string {
   return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-function formatHeaderStatus(state: ConvergenceState, config: TruceConfig): string {
-  if (state.attention.waitingOn === "draft") {
-    return "### PR Truce · Draft";
-  }
-  if (!state.completeness.complete) {
-    return "### PR Truce · Incomplete data";
-  }
-  if (state.currentRound === 0) {
-    return "### PR Truce · Waiting for initial review";
-  }
-
-  const roundText = `Round ${state.currentRound}/${state.maxRounds}`;
-  if (config.circuit_breaker.enabled && state.circuitBreaker.tripped) {
-    return `### PR Truce · ${roundText} · Sync recommended`;
-  }
-  if (state.unresolvedBlocking.length > 0) {
-    return `### PR Truce · ${roundText} · ${state.unresolvedBlocking.length} blocking left`;
-  }
-  if (state.unresolvedNeedsTriage.length > 0) {
-    return `### PR Truce · ${roundText} · ${state.unresolvedNeedsTriage.length} to confirm`;
-  }
-  if (state.attention.waitingOn === "ready") {
-    return `### PR Truce · ${roundText} · Ready to merge`;
-  }
-  return `### PR Truce · ${roundText} · Waiting on reviewer`;
-}
-
 function formatNextLine(state: ConvergenceState): string {
   const { waitingOn, actors, nextActors, reason } = state.attention;
   const mentions = formatActorList(actors);
@@ -77,7 +51,7 @@ function formatNextLine(state: ConvergenceState): string {
 export function renderDashboard(state: ConvergenceState, config: TruceConfig): string {
   const lines: string[] = [DASHBOARD_MARKER];
 
-  lines.push(formatHeaderStatus(state, config));
+  lines.push(state.statusHeadline);
   lines.push("");
 
   const metaLines: string[] = [formatNextLine(state)];
@@ -121,9 +95,10 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
     lines.push("");
   }
 
-  // First-screen Must-Fix Checklist (all unresolved blocking items across all rounds)
-  if (state.unresolvedBlocking.length > 0) {
-    lines.push(`#### Must fix (${state.unresolvedBlocking.length})`);
+  // First-screen Must-Fix Checklist (all unresolved blocking items + body-only change requests)
+  const mustFixCount = state.unresolvedBlocking.length + state.bodyOnlyChangeRequests.length;
+  if (mustFixCount > 0) {
+    lines.push(`#### Must fix (${mustFixCount})`);
     for (const item of state.unresolvedBlocking) {
       const tag = item.label ? `\`${item.label}\` ` : "";
       const roundBadge = item.originRound > 1 ? ` _(Round ${item.originRound})_` : "";
@@ -131,6 +106,11 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
       const deferNote = item.deferPending ? " _(defer pending — retry `/defer`)_" : "";
       lines.push(
         `- [ ] ${tag}${formatSummaryText(item)} — ${formatLocation(item)}${roundBadge}${pingPong}${deferNote}`,
+      );
+    }
+    for (const rev of state.bodyOnlyChangeRequests) {
+      lines.push(
+        `- [ ] \`changes-requested\` ${extractSummary(rev.body)} — review by \`@${rev.authorLogin}\``,
       );
     }
     lines.push("");

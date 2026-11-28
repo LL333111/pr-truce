@@ -37,7 +37,7 @@ const BUILTIN_PATTERNS: RulePattern[] = [
     ruleText:
       "Verify authentication and tenant/resource ownership on every endpoint, avoid logging secrets/tokens, and sanitize external inputs.",
     keywords:
-      /\b(?:auth[a-z]*|permissions?|rbac|tenants?|secrets?|tokens?|sanitiz[a-z]*|xss|csrf|injections?|leaks?|pii|credentials?|403)\b/i,
+      /\b(?:auth|authn|authz|authenticat[a-z]*|authoriz[a-z]*|unauthoriz[a-z]*|unauthenticat[a-z]*|oauth[a-z]*|permissions?|rbac|tenants?|secrets?|tokens?|sanitiz[a-z]*|xss|csrf|injections?|leaks?|pii|credentials?|403)\b/i,
   },
   {
     id: "db-query-perf",

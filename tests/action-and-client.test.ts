@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitHubClient } from "../src/github/client.js";
 import { runAction } from "../src/action/index.js";
-import { DEFER_ERROR_MARKER, formatDeferReceiptMarker } from "../src/core/index.js";
+import { DEFER_ERROR_MARKER, formatDeferReceiptMarker, formatDeferSourceMarker } from "../src/core/index.js";
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -849,5 +849,105 @@ describe("runAction modes and reliable /defer", () => {
       summary: "All clear",
     });
     expect(restMethods.some((c) => c.method === "PATCH" && c.url.endsWith("/check-runs/321"))).toBe(true);
+  });
+
+  it("reuses existing defer issue by source marker when receipt reply was missed and fails closed on invalid config YAML", async () => {
+    // 1. Idempotent /defer when existing issue already contains <!-- pr-truce:defer-source ... -->
+    setupActionEnv("pull_request_review_comment", {
+      action: "created",
+      pull_request: { number: 12 },
+      comment: {
+        id: 102,
+        body: "/defer",
+        author_association: "MEMBER",
+        user: { login: "bob", type: "User" },
+      },
+      repository: { full_name: "acme/demo" },
+    });
+
+    let postIssuesCalls = 0;
+    const repliesPosted: string[] = [];
+    let snapshotCalls = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+
+      if (url.endsWith("/graphql")) {
+        if (String(body.query).includes("resolveReviewThread")) {
+          return jsonResponse({ data: { resolveReviewThread: { thread: { id: "PRRT_12", isResolved: true } } } });
+        }
+        snapshotCalls += 1;
+        const comments =
+          snapshotCalls === 1
+            ? [
+                { id: 101, login: "bob", body: "blocking: add metrics" },
+                { id: 102, login: "bob", body: "/defer" },
+              ]
+            : [
+                { id: 101, login: "bob", body: "blocking: add metrics" },
+                { id: 102, login: "bob", body: "/defer" },
+                {
+                  id: 103,
+                  login: "github-actions[bot]",
+                  isBot: true,
+                  body: `${formatDeferReceiptMarker(301, "https://github.com/acme/demo/issues/301")}\nDeferred`,
+                },
+              ];
+        return jsonResponse(makePrGraphQl(comments));
+      }
+
+      if (method === "GET" && url.includes("/repos/acme/demo/issues?")) {
+        return jsonResponse([
+          {
+            number: 301,
+            html_url: "https://github.com/acme/demo/issues/301",
+            body: `Previously created\n${formatDeferSourceMarker(12, "PRRT_12")}`,
+          },
+        ]);
+      }
+      if (method === "POST" && url.endsWith("/issues")) {
+        postIssuesCalls += 1;
+        return jsonResponse({ number: 999, html_url: "https://github.com/acme/demo/issues/999" });
+      }
+      if (method === "POST" && url.includes("/replies")) {
+        repliesPosted.push(String(body.body));
+        return jsonResponse({ id: 902 });
+      }
+      if (method === "GET" && url.includes("/issues/12/comments")) {
+        return jsonResponse([]);
+      }
+      return jsonResponse({ id: 777 });
+    }) as typeof fetch;
+
+    await runAction();
+    expect(postIssuesCalls).toBe(0);
+    expect(repliesPosted[0]).toContain("issue=#301");
+
+    // 2. Invalid YAML in .github/pr-truce.yml on base branch must fail closed instead of falling back to defaults
+    setupActionEnv("issue_comment", {
+      action: "created",
+      issue: { number: 12, pull_request: {} },
+      comment: { id: 500, body: "/truce", user: { login: "alice", type: "User" } },
+      repository: { full_name: "acme/demo" },
+    });
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/graphql")) {
+        return jsonResponse(makePrGraphQl([{ id: 101, login: "bob", body: "blocking: fix" }], "main"));
+      }
+      if (url.includes("/contents/.github/pr-truce.yml?ref=main")) {
+        return jsonResponse({
+          type: "file",
+          encoding: "base64",
+          content: Buffer.from("mode: [\nbad yaml", "utf8").toString("base64"),
+        });
+      }
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    await expect(runAction()).rejects.toThrow(/Failed to parse \.github\/pr-truce\.yml on base ref 'main'/);
   });
 });

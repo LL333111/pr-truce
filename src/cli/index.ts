@@ -1,7 +1,7 @@
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_CONFIG,
   distillRulesFromPrs,
@@ -369,11 +369,24 @@ async function main(): Promise<void> {
   }
 }
 
-const isDirectExecution =
-  typeof process.argv[1] === "string" &&
-  pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+function canonicalPath(p: string): string {
+  try {
+    return typeof realpathSync.native === "function" ? realpathSync.native(p) : realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
 
-if (isDirectExecution) {
+function isDirectEntrypoint(): boolean {
+  if (typeof process.argv[1] !== "string") return false;
+  const entry = canonicalPath(process.argv[1]);
+  const self = canonicalPath(fileURLToPath(import.meta.url));
+  return process.platform === "win32"
+    ? entry.toLowerCase() === self.toLowerCase()
+    : entry === self;
+}
+
+if (isDirectEntrypoint()) {
   main().catch((err) => {
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
     process.exitCode = 1;

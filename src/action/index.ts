@@ -1,6 +1,6 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   DASHBOARD_MARKER,
   DEFER_ERROR_MARKER,
@@ -39,21 +39,20 @@ async function loadTrustedConfig(
 ): Promise<TruceConfig> {
   let config: TruceConfig;
   if (baseRef) {
-    try {
-      const raw = await client.fetchFileContent(owner, repo, configPath, baseRef);
-      if (raw !== null) {
+    const raw = await client.fetchFileContent(owner, repo, configPath, baseRef);
+    if (raw !== null) {
+      try {
         config = parseConfigYaml(raw);
-        console.log(`[pr-truce] Loaded config from ${configPath} on base ref '${baseRef}'`);
-      } else {
-        config = mergeConfig();
-        console.log(
-          `[pr-truce] No config at ${configPath} on base ref '${baseRef}'; using built-in defaults.`,
+      } catch (err) {
+        throw new Error(
+          `Failed to parse ${configPath} on base ref '${baseRef}': ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-    } catch (err) {
+      console.log(`[pr-truce] Loaded config from ${configPath} on base ref '${baseRef}'`);
+    } else {
       config = mergeConfig();
-      console.warn(
-        `[pr-truce] Could not read ${configPath} from base ref '${baseRef}' (${err instanceof Error ? err.message : String(err)}); using built-in defaults.`,
+      console.log(
+        `[pr-truce] No config at ${configPath} on base ref '${baseRef}'; using built-in defaults.`,
       );
     }
   } else {
@@ -265,7 +264,7 @@ export async function runAction(): Promise<void> {
         }
 
         console.log(
-          `[pr-truce] Deferred thread ${targetThread.id} -> #${issue.number} (auto-resolved=${resolved})`,
+          `[pr-truce] ${issue.existed ? "Reused existing defer issue for" : "Deferred"} thread ${targetThread.id} -> #${issue.number} (auto-resolved=${resolved})`,
         );
         needsSnapshotRefresh = true;
       } catch (err) {
@@ -300,9 +299,10 @@ export async function runAction(): Promise<void> {
   // Evaluate convergence state machine
   const state = evaluateConvergence(pr, config, { trustedActorLogin });
   const dashboardMarkdown = renderDashboard(state, config);
+  const blockingCount = state.unresolvedBlocking.length + state.bodyOnlyChangeRequests.length;
 
   console.log(
-    `[pr-truce] PR #${pr.number} (mode=${config.mode}): Round ${state.currentRound}/${state.maxRounds} | Blocking: ${state.unresolvedBlocking.length} | Confirm: ${state.unresolvedNeedsTriage.length} | Nits: ${state.unresolvedNonBlocking.length} | Complete: ${state.completeness.complete} | Gate: ${state.gate.passed ? "PASS" : "FAIL"}`,
+    `[pr-truce] PR #${pr.number} (mode=${config.mode}): Round ${state.currentRound}/${state.maxRounds} | Blocking: ${blockingCount} | Confirm: ${state.unresolvedNeedsTriage.length} | Nits: ${state.unresolvedNonBlocking.length} | Complete: ${state.completeness.complete} | Gate: ${state.gate.passed ? "PASS" : "FAIL"}`,
   );
 
   if (dryRun) {
@@ -360,7 +360,7 @@ export async function runAction(): Promise<void> {
 
   // Set GitHub Action outputs
   setOutput("round", String(state.currentRound));
-  setOutput("blocking-count", String(state.unresolvedBlocking.length));
+  setOutput("blocking-count", String(blockingCount));
   setOutput("needs-triage-count", String(state.unresolvedNeedsTriage.length));
   setOutput("non-blocking-count", String(state.unresolvedNonBlocking.length));
   setOutput("circuit-breaker-tripped", String(state.circuitBreaker.tripped));
@@ -369,11 +369,24 @@ export async function runAction(): Promise<void> {
   setOutput("data-complete", String(state.completeness.complete));
 }
 
-const isDirectExecution =
-  typeof process.argv[1] === "string" &&
-  pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+function canonicalPath(p: string): string {
+  try {
+    return typeof realpathSync.native === "function" ? realpathSync.native(p) : realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
 
-if (isDirectExecution) {
+function isDirectEntrypoint(): boolean {
+  if (typeof process.argv[1] !== "string") return false;
+  const entry = canonicalPath(process.argv[1]);
+  const self = canonicalPath(fileURLToPath(import.meta.url));
+  return process.platform === "win32"
+    ? entry.toLowerCase() === self.toLowerCase()
+    : entry === self;
+}
+
+if (isDirectEntrypoint()) {
   runAction().catch((err) => {
     console.error(`[pr-truce] Fatal error: ${err instanceof Error ? err.message : String(err)}`);
     process.exitCode = 1;

@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./config.js";
+export * from "./ai-adapters.js";
 export * from "./classifier.js";
 export * from "./rounds.js";
 export * from "./engine.js";
