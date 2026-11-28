@@ -7929,7 +7929,7 @@ function evaluateConvergence(pr, config) {
           isScopeCreep = true;
         }
       } else {
-        const isExplicitRegression = cls.label !== null && /^(bug|security|p0|regression)/i.test(cls.label);
+        const isExplicitRegression = cls.label !== null && /^(bug|security|p0|p1|critical|blocking|blocker|important|regression)/i.test(cls.label);
         if (!isExplicitRegression) {
           isScopeCreep = true;
         }
@@ -8276,7 +8276,7 @@ function renderAuditTerminal(report, useColor = true) {
     `  Avg PR lifetime   : ${c.bold}${report.averageDaysOpen} days${c.reset}   (${report.totalThreads} review threads)`,
     "",
     `${c.bold}Root-Cause Breakdown${c.reset}`,
-    `  Round 2+ scope creep  ${c.yellow}${bar(report.scopeCreepPct)}${c.reset}  ${report.scopeCreepPct.toFixed(1).padStart(5)}%`,
+    `  Round 2+ new threads  ${c.yellow}${bar(report.scopeCreepPct)}${c.reset}  ${report.scopeCreepPct.toFixed(1).padStart(5)}%`,
     `  Non-blocking / nits   ${c.cyan}${bar(report.nonBlockingPct)}${c.reset}  ${report.nonBlockingPct.toFixed(1).padStart(5)}%`,
     `  4+ reply threads      ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
     `  AI bot threads        ${c.dim}${bar(report.aiBotThreadPct)}${c.reset}  ${report.aiBotThreadPct.toFixed(1).padStart(5)}%`,
@@ -8314,7 +8314,7 @@ function renderAuditMarkdown(report) {
     `| Average review rounds | **${report.averageRounds}** (P50 ${report.medianRounds} \xB7 P90 ${report.p90Rounds} \xB7 Max **${report.maxRoundsObserved}**) |`,
     `| PRs exceeding ${report.maxRoundsThreshold} rounds | **${report.pingPongPrCount} / ${report.prsAnalyzed} (${report.pingPongRatePct}%)** |`,
     `| Average time open | **${report.averageDaysOpen} days** |`,
-    `| Round 2+ scope creep threads | **${report.scopeCreepPct}%** |`,
+    `| Round 2+ new threads | **${report.scopeCreepPct}%** |`,
     `| Non-blocking / nit threads | **${report.nonBlockingPct}%** |`,
     `| 4+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
     `| AI bot review threads | **${report.aiBotThreadPct}%** |`,
@@ -8323,7 +8323,7 @@ function renderAuditMarkdown(report) {
   if (report.worstOffenders.length > 0) {
     lines.push("## Longest Review Loops");
     lines.push("");
-    lines.push("| PR | Rounds | Days Open | Comments | Scope Creep Threads |");
+    lines.push("| PR | Rounds | Days Open | Comments | Round 2+ Threads |");
     lines.push("| :--- | :---: | :---: | :---: | :---: |");
     for (const pr of report.worstOffenders) {
       lines.push(
@@ -8382,7 +8382,7 @@ function renderAuditSvg(report, options = {}) {
   const rateBg = report.pingPongRatePct >= 25 ? palette.redBg : report.pingPongRatePct >= 10 ? palette.amberBg : palette.greenBg;
   const healthLabel = report.pingPongRatePct >= 25 ? "high ping-pong" : report.pingPongRatePct >= 10 ? "moderate looping" : "healthy";
   const breakdownRows = [
-    { label: "Round 2+ scope creep", pct: report.scopeCreepPct, color: palette.amber },
+    { label: "Round 2+ new threads", pct: report.scopeCreepPct, color: palette.amber },
     { label: "Non-blocking / nits", pct: report.nonBlockingPct, color: palette.barPrimary },
     { label: "4+ reply threads", pct: report.pingPongThreadPct, color: palette.red },
     { label: "AI bot threads", pct: report.aiBotThreadPct, color: palette.barMuted }
@@ -8447,9 +8447,9 @@ function renderAuditSvg(report, options = {}) {
       <text x="408" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.totalThreads} review threads</text>
 
       <rect x="591" y="0" width="185" height="78" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
-      <text x="605" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SCOPE CREEP</text>
+      <text x="605" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ROUND 2+</text>
       <text x="605" y="50" fill="${palette.amber}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.scopeCreepPct}%</text>
-      <text x="605" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">opened in Round 2+</text>
+      <text x="605" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">opened after Round 1</text>
     </g>
 
     <!-- Root-Cause Breakdown -->

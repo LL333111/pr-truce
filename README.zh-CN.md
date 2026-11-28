@@ -10,7 +10,7 @@
 
 ## 背景
 
-之前我们有一个 PR 来回审了 18 轮、65 条评论。复盘历史记录时发现，近一半的评论是第 2 轮以后在未改动文件上新冒出来的（scope creep），而且命名/风格类 `nit` 和真正的 Bug 一样卡死合入。接入 AI Review 后问题更明显：每次 push 都会产出新建议，很难停机。
+之前我们有一个 PR 膨胀到了 18 轮、34 个 commit、70 个文件、65 条评论，最后不得不直接关闭重来。复盘下来，那次评审本身并不是吹毛求疵——队友做的都是认真的 `[P1]` 技术复测——真正导致停不下来的是：**缺少第 1 轮范围锁、缺少 `/defer` 快速拆出 follow-up 的出口、以及缺少在第 3 轮就叫停拆分或同步对齐的熔断机制**，每次新加改动都会触发新一轮深度复测。如果再叠加 `nit` 阻断合入和 AI Review 每次 push 反复加评，PR 很容易陷入死循环。
 
 `pr-truce` 不靠口头约定，而是用跑在 GitHub Actions 里的轻量状态机约束收敛：只卡阻断项的门禁、第 1 轮验收清单锁、一句 `/defer` 转 Issue、以及 3 轮熔断器。
 
@@ -36,15 +36,15 @@ Summary
   Avg PR lifetime   : 1.4 days   (168 review threads)
 
 Root-Cause Breakdown
-  Round 2+ scope creep  █████████░░░░░░░░░░░   44.0%
+  Round 2+ new threads  █████████░░░░░░░░░░░   44.0%
   Non-blocking / nits   ███░░░░░░░░░░░░░░░░░   14.9%
   4+ reply threads      █░░░░░░░░░░░░░░░░░░░    3.0%
   AI bot threads        ░░░░░░░░░░░░░░░░░░░░    0.0%
 
 Longest Review Loops (Top 3)
-  #105   18 rounds    1.8d   65 comments  Run and score five pipelines...
-  #86     6 rounds    1.2d   24 comments  Spectral diffusion runner...
-  #83     6 rounds    1.5d   24 comments  Pipeline support for extension...
+  #105   18 rounds    1.8d   65 comments  feat(billing): batch retry worker for webh...
+  #86     6 rounds    1.2d   24 comments  fix(export): stream large CSV downloads...
+  #83     6 rounds    1.5d   24 comments  refactor(auth): unify tenant token checks...
 ```
 
 也支持导出 Markdown（`--format markdown`）、静态 SVG 卡片（`--format svg --out audit.svg`），或直接运行离线示例 `npx pr-truce demo`。

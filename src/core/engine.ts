@@ -93,10 +93,10 @@ export function evaluateConvergence(
           isScopeCreep = true;
         }
       } else {
-        // Without commit-level file data, flag new Round 2+ threads that aren't explicitly marked bug/security regression
+        // Without commit-level file data, flag new Round 2+ threads that aren't explicitly marked bug/security/P1 regression
         const isExplicitRegression =
           cls.label !== null &&
-          /^(bug|security|p0|regression)/i.test(cls.label);
+          /^(bug|security|p0|p1|critical|blocking|blocker|important|regression)/i.test(cls.label);
         if (!isExplicitRegression) {
           isScopeCreep = true;
         }

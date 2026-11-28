@@ -27,19 +27,19 @@
 
       <rect x="394" y="0" width="184" height="78" rx="6" fill="#111113" stroke="#27272a" />
       <text x="408" y="22" fill="#a1a1aa" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">AVG TIME OPEN</text>
-      <text x="408" y="50" fill="#f4f4f5" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4.1d</text>
+      <text x="408" y="50" fill="#f4f4f5" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4.2d</text>
       <text x="408" y="67" fill="#a1a1aa" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">12 review threads</text>
 
       <rect x="591" y="0" width="185" height="78" rx="6" fill="#111113" stroke="#27272a" />
-      <text x="605" y="22" fill="#a1a1aa" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SCOPE CREEP</text>
+      <text x="605" y="22" fill="#a1a1aa" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ROUND 2+</text>
       <text x="605" y="50" fill="#fbbf24" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41.7%</text>
-      <text x="605" y="67" fill="#a1a1aa" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">opened in Round 2+</text>
+      <text x="605" y="67" fill="#a1a1aa" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">opened after Round 1</text>
     </g>
 
     <!-- Root-Cause Breakdown -->
     <text x="32" y="190" fill="#a1a1aa" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ROOT-CAUSE BREAKDOWN</text>
     <rect x="32" y="200" width="776" height="122" rx="6" fill="#111113" stroke="#27272a" />
-    <text x="44" y="223" fill="#f4f4f5" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Round 2+ scope creep</text>
+    <text x="44" y="223" fill="#f4f4f5" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Round 2+ new threads</text>
     <rect x="228" y="214" width="430" height="10" rx="2" fill="#18181b" />
     <rect x="228" y="214" width="179" height="10" rx="2" fill="#fbbf24" />
     <text x="796" y="223" text-anchor="end" fill="#a1a1aa" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">41.7%</text>
@@ -62,7 +62,7 @@
   <text x="48" y="384" fill="#a1a1aa" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#412</text>
   <text x="112" y="384" fill="#f87171" font-size="12.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4 rounds</text>
   <text x="206" y="384" fill="#f4f4f5" font-size="12.5">feat(billing): support idempotent webhook retri…</text>
-  <text x="792" y="384" text-anchor="end" fill="#a1a1aa" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">9.8d · 10 comments</text>
+  <text x="792" y="384" text-anchor="end" fill="#a1a1aa" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">10.2d · 10 comments</text>
   <text x="48" y="416" fill="#a1a1aa" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#409</text>
   <text x="112" y="416" fill="#f87171" font-size="12.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">4 rounds</text>
   <text x="206" y="416" fill="#f4f4f5" font-size="12.5">fix(invoices): prevent N+1 query when exporting…</text>

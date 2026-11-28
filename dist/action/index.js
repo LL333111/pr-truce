@@ -7935,7 +7935,7 @@ function evaluateConvergence(pr, config) {
           isScopeCreep = true;
         }
       } else {
-        const isExplicitRegression = cls.label !== null && /^(bug|security|p0|regression)/i.test(cls.label);
+        const isExplicitRegression = cls.label !== null && /^(bug|security|p0|p1|critical|blocking|blocker|important|regression)/i.test(cls.label);
         if (!isExplicitRegression) {
           isScopeCreep = true;
         }

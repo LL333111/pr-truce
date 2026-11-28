@@ -10,7 +10,7 @@ Cap pull request reviews at 3 rounds. A zero-server GitHub Action and read-only 
 
 ## Why
 
-We had a pull request go 18 rounds and 65 comments. Almost half of the review threads were opened after Round 1 on untouched files, and style nits blocked merging the same way real bugs did. Adding AI review bots made it worse because bots keep finding fresh nitpicks on every push.
+A pull request we worked on grew across 18 review rounds, 34 commits, and 70 files before we finally closed it unmerged to restart with agreed scope and review criteria. The reviews weren't petty nitpicks—they were thorough `[P1]` verification checks—but because scope kept expanding mid-PR without a locked Round-1 contract, a fast way to split follow-ups, or an early circuit breaker, every push triggered another full review cycle. Add open style nits and AI review bots that re-comment on every push, and PRs easily stall.
 
 `pr-truce` replaces informal review norms with a small state machine running inside GitHub Actions: blocking-only merge gates, a locked Round-1 checklist, one-reply `/defer` to GitHub Issues, and a 3-round circuit breaker.
 
@@ -36,15 +36,15 @@ Summary
   Avg PR lifetime   : 1.4 days   (168 review threads)
 
 Root-Cause Breakdown
-  Round 2+ scope creep  █████████░░░░░░░░░░░   44.0%
+  Round 2+ new threads  █████████░░░░░░░░░░░   44.0%
   Non-blocking / nits   ███░░░░░░░░░░░░░░░░░   14.9%
   4+ reply threads      █░░░░░░░░░░░░░░░░░░░    3.0%
   AI bot threads        ░░░░░░░░░░░░░░░░░░░░    0.0%
 
 Longest Review Loops (Top 3)
-  #105   18 rounds    1.8d   65 comments  Run and score five pipelines...
-  #86     6 rounds    1.2d   24 comments  Spectral diffusion runner...
-  #83     6 rounds    1.5d   24 comments  Pipeline support for extension...
+  #105   18 rounds    1.8d   65 comments  feat(billing): batch retry worker for webh...
+  #86     6 rounds    1.2d   24 comments  fix(export): stream large CSV downloads...
+  #83     6 rounds    1.5d   24 comments  refactor(auth): unify tenant token checks...
 ```
 
 You can also export Markdown (`--format markdown`) or a static SVG card (`--format svg --out audit.svg`), or run an offline demo with `npx pr-truce demo`.
