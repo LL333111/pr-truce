@@ -1,0 +1,42 @@
+name: "PR Truce"
+description: "End 12-round PR ping-pong: blocking-only merge gates, round-1 contract locking, /defer to issue, and automatic circuit breakers."
+author: "pr-truce contributors"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  github-token:
+    description: "GitHub token with pull-requests:write, issues:write, and checks:write permissions."
+    required: false
+    default: ${{ github.token }}
+  config-path:
+    description: "Path to the PR Truce YAML config file in the repository."
+    required: false
+    default: ".github/pr-truce.yml"
+  max-rounds:
+    description: "Override max review rounds before tripping the circuit breaker."
+    required: false
+  dry-run:
+    description: "If 'true', compute and log the convergence dashboard without mutating GitHub."
+    required: false
+    default: "false"
+
+outputs:
+  round:
+    description: "Current review round number for the pull request."
+  blocking-count:
+    description: "Number of unresolved blocking review threads."
+  non-blocking-count:
+    description: "Number of unresolved non-blocking / nit threads."
+  circuit-breaker-tripped:
+    description: "Whether the review circuit breaker is currently tripped ('true' or 'false')."
+  gate-passed:
+    description: "Whether the PR Truce blocking-only merge gate passed ('true' or 'false')."
+  waiting-on:
+    description: "Who currently owns the next action ('author', 'reviewer', 'ready', or 'draft')."
+
+runs:
+  using: "node20"
+  main: "dist/action/index.js"

@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a bug in PR Truce Action, CLI, or convergence classification
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior (e.g., misclassified comment, wrong round count, `/defer` error).
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Sample comment / PR timeline
+      description: Paste a redacted example comment or workflow output so we can add a regression unit test.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: PR Truce version / Node version
+      placeholder: "v0.1.0 / Node 22"

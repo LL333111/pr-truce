@@ -1,0 +1,57 @@
+{
+  "name": "pr-truce",
+  "version": "0.1.0",
+  "description": "End 12-round PR ping-pong. A zero-server PR convergence engine, GitHub Action referee, and repo ping-pong audit CLI.",
+  "keywords": [
+    "github-action",
+    "code-review",
+    "pull-request",
+    "conventional-comments",
+    "developer-productivity",
+    "devex",
+    "pr-review",
+    "ai-code-review",
+    "cli"
+  ],
+  "license": "MIT",
+  "author": "LL333111",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LL333111/pr-truce.git"
+  },
+  "homepage": "https://github.com/LL333111/pr-truce#readme",
+  "bugs": {
+    "url": "https://github.com/LL333111/pr-truce/issues"
+  },
+  "type": "module",
+  "bin": {
+    "pr-truce": "./dist/cli/index.js"
+  },
+  "exports": {
+    ".": "./dist/core/index.js"
+  },
+  "files": [
+    "dist",
+    "action.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo": "node dist/cli/index.js demo",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "yaml": "^2.6.1"
+  }
+}

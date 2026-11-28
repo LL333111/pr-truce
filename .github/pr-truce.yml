@@ -1,0 +1,63 @@
+# PR Truce Configuration — End 12-round PR ping-pong
+# All settings have sensible defaults; this entire file is optional.
+
+max_rounds: 3
+max_thread_replies: 4
+lock_contract_round: 1
+
+classification:
+  # Unlabeled review comments follow review state:
+  # - "review_state": REQUEST_CHANGES -> blocking, COMMENTED -> non_blocking
+  # - "blocking": treat unlabeled comments as blocking
+  # - "non_blocking": treat unlabeled comments as non-blocking
+  unlabeled_mode: review_state
+  blocking_prefixes:
+    - blocking
+    - blocker
+    - issue
+    - bug
+    - security
+    - must
+    - p0
+    - p1
+  non_blocking_prefixes:
+    - nit
+    - nitpick
+    - suggestion
+    - thought
+    - praise
+    - question
+    - chore
+    - optional
+    - fyi
+    - minor
+
+ai_bot_policy:
+  enabled: true
+  # Downgrade AI stylistic/refactor suggestions to non-blocking
+  downgrade_nits: true
+  # Suppress new non-critical AI review comments after round 2
+  max_rounds: 2
+  known_bots:
+    - coderabbitai[bot]
+    - cursor[bot]
+    - copilot-pull-request-reviewer[bot]
+    - qodo-merge-pro[bot]
+    - greptile-apps[bot]
+    - claude[bot]
+    - sourcery-ai[bot]
+
+defer:
+  enabled: true
+  issue_labels:
+    - "pr-truce:deferred"
+    - "follow-up"
+  resolve_thread: true
+
+circuit_breaker:
+  label: "needs-sync"
+  escalate_to: []
+
+gate:
+  check_name: "PR Truce Gate"
+  fail_on_circuit_breaker: false

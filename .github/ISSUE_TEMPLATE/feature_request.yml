@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest a new convergence rule, slash command, or CLI feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What review ping-pong problem does this solve?
+      description: Describe the real team workflow friction you hit.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should PR Truce handle it in the Action or CLI?
+    validations:
+      required: true

@@ -1,0 +1,10 @@
+node_modules/
+coverage/
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+# Note: dist/action/index.js is committed for GitHub Action consumption (`uses: owner/pr-truce@v1`).
+# Ignore temporary local reports:
+pr-truce-report.*
