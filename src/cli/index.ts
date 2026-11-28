@@ -21,13 +21,13 @@ import { buildDemoPullRequests } from "./demo-data.js";
 
 function printHelp(): void {
   console.log(`
-🛡️  pr-truce — End 12-round PR ping-pong
+pr-truce — cap pull request reviews at 3 rounds
 
 Usage:
   pr-truce audit <owner/repo> [options]     Diagnose PR review ping-pong in a GitHub repo
   pr-truce distill <owner/repo> [options]   Distill recurring PR review comments into team rules
   pr-truce init [options]                   Scaffold .github/workflows/pr-truce.yml & config
-  pr-truce demo [options]                   Run an instant offline showcase (audit + dashboard + distill)
+  pr-truce demo [options]                   Run an offline showcase (audit + dashboard + distill)
 
 Audit Options:
   --limit <n>          Number of recent PRs to analyze (default: 30)
@@ -139,12 +139,12 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   const token = resolveToken();
   if (!token) {
     console.error(
-      "ℹ️  No GITHUB_TOKEN detected — using unauthenticated REST fallback (capped at 15 PRs). Set GITHUB_TOKEN or run `gh auth login` for faster full audits.",
+      "note: no GITHUB_TOKEN detected; using unauthenticated REST fallback (capped at 15 PRs). Set GITHUB_TOKEN or run `gh auth login` for full audits.",
     );
   }
 
   const client = new GitHubClient({ token });
-  console.error(`🔍 Auditing up to ${limit} recent PRs in ${owner}/${repo}...`);
+  console.error(`Auditing up to ${limit} recent PRs in ${owner}/${repo}...`);
 
   const prs = await client.fetchRecentPullRequests(owner, repo, limit);
   const config = mergeConfig({ max_rounds: maxRounds });
@@ -164,7 +164,7 @@ async function runAudit(target: string | undefined, flags: Record<string, string
   if (outFile) {
     mkdirSync(dirname(resolve(outFile)), { recursive: true });
     writeFileSync(outFile, output, "utf8");
-    console.error(`✅ Saved audit report to ${outFile}`);
+    console.error(`Saved audit report to ${outFile}`);
   } else {
     console.log(output);
   }
@@ -189,7 +189,7 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
 
   const token = resolveToken();
   const client = new GitHubClient({ token });
-  console.error(`🧪 Scanning up to ${limit} recent PRs in ${owner}/${repo} for recurring review rules...`);
+  console.error(`Scanning up to ${limit} recent PRs in ${owner}/${repo} for recurring review rules...`);
 
   const prs = await client.fetchRecentPullRequests(owner, repo, limit);
   const report = distillRulesFromPrs(`${owner}/${repo}`, prs, { minOccurrences, includeBots });
@@ -198,7 +198,7 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
   if (outFile) {
     mkdirSync(dirname(resolve(outFile)), { recursive: true });
     writeFileSync(outFile, markdown, "utf8");
-    console.error(`✅ Distilled ${report.rules.length} recurring rule(s) into ${outFile}`);
+    console.error(`Distilled ${report.rules.length} recurring rule(s) into ${outFile}`);
   } else {
     console.log(markdown);
   }
@@ -225,24 +225,24 @@ function runInit(flags: Record<string, string | boolean>): void {
   for (const file of files) {
     const absPath = join(targetDir, file.relPath);
     if (existsSync(absPath) && !force) {
-      console.log(`⏭️  Skipped ${file.relPath} (already exists — pass --force to overwrite)`);
+      console.log(`skip  ${file.relPath} (already exists; pass --force to overwrite)`);
       continue;
     }
     mkdirSync(dirname(absPath), { recursive: true });
     writeFileSync(absPath, file.content, "utf8");
-    console.log(`✅ Created ${file.relPath}`);
+    console.log(`write ${file.relPath}`);
     written += 1;
   }
 
   console.log("");
   if (written > 0) {
-    console.log("🛡️  PR Truce initialized! Next 2 steps:");
+    console.log("Initialized pr-truce. Next steps:");
   } else {
-    console.log("🛡️  PR Truce files already present. Remember these 2 GitHub settings:");
+    console.log("pr-truce files already present. Next steps:");
   }
-  console.log("  1. Commit and push `.github/workflows/pr-truce.yml` and `.github/pr-truce.yml`.");
+  console.log("  1. Commit and push .github/workflows/pr-truce.yml and .github/pr-truce.yml.");
   console.log(
-    "  2. In GitHub → Settings → Branches → Branch protection rules, require status check `PR Truce Gate`.",
+    "  2. In GitHub Settings -> Branches -> Branch protection rules, require status check `PR Truce Gate`.",
   );
 }
 
@@ -260,7 +260,7 @@ function runDemo(flags: Record<string, string | boolean>): void {
     if (outFile) {
       mkdirSync(dirname(resolve(outFile)), { recursive: true });
       writeFileSync(outFile, svg, "utf8");
-      console.error(`✅ Saved demo audit SVG card to ${outFile}`);
+      console.error(`Saved demo audit SVG card to ${outFile}`);
     } else {
       console.log(svg);
     }
@@ -273,16 +273,16 @@ function runDemo(flags: Record<string, string | boolean>): void {
   // 2. Live Sticky PR Dashboard for PR #412 (the tripped circuit-breaker PR)
   const pr412 = prs[0]!;
   const state = evaluateConvergence(pr412, config);
-  console.log("═".repeat(72));
-  console.log("📋 Sample Sticky PR Dashboard (PR #412 — Circuit Breaker Tripped)");
-  console.log("═".repeat(72));
+  console.log("─".repeat(72));
+  console.log("Sample PR Status Comment (PR #412 — Circuit breaker tripped)");
+  console.log("─".repeat(72));
   console.log(renderDashboard(state, config));
 
   // 3. Distilled REVIEW.md preview
   const distilled = distillRulesFromPrs("acme/payments-api", prs, { minOccurrences: 2 });
-  console.log("═".repeat(72));
-  console.log(`🧪 Sample Distilled REVIEW.md (${distilled.rules.length} recurring rules extracted)`);
-  console.log("═".repeat(72));
+  console.log("─".repeat(72));
+  console.log(`Sample Distilled REVIEW.md (${distilled.rules.length} recurring rules)`);
+  console.log("─".repeat(72));
   console.log(renderReviewMarkdown(distilled));
 }
 
@@ -315,6 +315,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(`❌ Error: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
   process.exitCode = 1;
 });

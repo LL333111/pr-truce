@@ -3,47 +3,43 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PR Truce — Interactive Convergence Playground</title>
-  <meta name="description" content="Try PR Truce in your browser with zero login: add blocking &amp; nit comments, trigger /defer auto-issues, test Round 2+ scope creep, and trip the 3-round circuit breaker." />
+  <title>pr-truce — Interactive Playground</title>
+  <meta name="description" content="Simulate pr-truce in the browser: blocking vs nit gates, /defer to follow-up issues, Round 2+ scope creep, AI bot caps, and the 3-round circuit breaker." />
   <style>
     :root {
-      --bg: #0d1117;
-      --surface: #161b22;
-      --surface-2: #1c2128;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #58a6ff;
-      --green: #3fb950;
-      --green-bg: rgba(46, 160, 67, 0.15);
-      --red: #f85149;
-      --red-bg: rgba(248, 81, 73, 0.14);
-      --amber: #d29922;
-      --amber-bg: rgba(210, 153, 34, 0.16);
-      --purple: #a371f7;
-      --purple-bg: rgba(163, 113, 247, 0.15);
-      --btn-bg: #21262d;
-      --btn-hover: #30363d;
+      --bg: #0a0a0b;
+      --surface: #111113;
+      --surface-2: #18181b;
+      --border: #27272a;
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #e4e4e7;
+      --green: #22c55e;
+      --green-bg: rgba(34, 197, 94, 0.12);
+      --red: #f87171;
+      --red-bg: rgba(248, 113, 113, 0.12);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.12);
+      --btn-bg: #18181b;
+      --btn-hover: #27272a;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
     [data-theme="light"] {
-      --bg: #f6f8fa;
+      --bg: #fafafa;
       --surface: #ffffff;
-      --surface-2: #f6f8fa;
-      --border: #d0d7de;
-      --text: #1f2328;
-      --muted: #57606a;
-      --accent: #0969da;
-      --green: #1a7f37;
-      --green-bg: #dafbe1;
-      --red: #cf222e;
-      --red-bg: #ffebe9;
-      --amber: #9a6700;
-      --amber-bg: #fff8c5;
-      --purple: #8250df;
-      --purple-bg: #fbefff;
-      --btn-bg: #f6f8fa;
-      --btn-hover: #eaeef2;
+      --surface-2: #f4f4f5;
+      --border: #e4e4e7;
+      --text: #18181b;
+      --muted: #52525b;
+      --accent: #18181b;
+      --green: #15803d;
+      --green-bg: #f0fdf4;
+      --red: #dc2626;
+      --red-bg: #fef2f2;
+      --amber: #b45309;
+      --amber-bg: #fffbeb;
+      --btn-bg: #ffffff;
+      --btn-hover: #f4f4f5;
     }
     * { box-sizing: border-box; }
     body {
@@ -52,127 +48,105 @@
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
       line-height: 1.5;
+      font-size: 14px;
     }
-    a { color: var(--accent); text-decoration: none; }
+    a { color: var(--text); text-decoration: none; }
     a:hover { text-decoration: underline; }
+    code { font-family: var(--mono); font-size: 0.92em; }
     .topbar {
       border-bottom: 1px solid var(--border);
       background: var(--surface);
-      padding: 14px 24px;
+      padding: 12px 24px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
       flex-wrap: wrap;
     }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-    .brand-logo {
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
-      background: linear-gradient(135deg, rgba(56,189,248,.22), rgba(63,185,80,.22));
-      border: 1px solid var(--border);
-      display: grid;
-      place-items: center;
-      font-size: 18px;
-    }
-    .brand h1 { margin: 0; font-size: 18px; letter-spacing: -0.3px; }
+    .brand { display: flex; align-items: baseline; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; font-family: var(--mono); letter-spacing: -0.3px; }
     .brand span { font-size: 12.5px; color: var(--muted); }
-    .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .cmd-pill {
       font-family: var(--mono);
       font-size: 12px;
       background: var(--bg);
       border: 1px solid var(--border);
-      padding: 6px 12px;
-      border-radius: 999px;
+      padding: 5px 10px;
+      border-radius: 6px;
       cursor: pointer;
       color: var(--text);
-      transition: border-color .15s;
     }
-    .cmd-pill:hover { border-color: var(--accent); }
+    .cmd-pill:hover { border-color: var(--muted); }
     .btn {
       font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 600;
-      padding: 7px 12px;
-      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 11px;
+      border-radius: 6px;
       border: 1px solid var(--border);
       background: var(--btn-bg);
       color: var(--text);
       cursor: pointer;
-      transition: background .15s, border-color .15s, transform .05s;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
     }
     .btn:hover { background: var(--btn-hover); }
-    .btn:active { transform: translateY(1px); }
-    .btn-primary { background: #238636; border-color: #2ea043; color: #fff; }
-    .btn-primary:hover { background: #2ea043; }
-    .btn-danger { border-color: rgba(248,81,73,.5); color: var(--red); }
-    .btn-amber { border-color: rgba(210,153,34,.5); color: var(--amber); }
-    .btn-purple { border-color: rgba(163,113,247,.5); color: var(--purple); }
-    .btn-sm { padding: 4px 8px; font-size: 11.5px; border-radius: 6px; }
+    .btn-sm { padding: 3px 8px; font-size: 11.5px; font-family: var(--mono); }
+    .btn-red { color: var(--red); }
+    .btn-amber { color: var(--amber); }
 
-    .container {
-      max-width: 1240px;
-      margin: 0 auto;
-      padding: 22px 24px 48px;
-    }
+    .container { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
     .intro {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 16px;
+      gap: 14px;
       flex-wrap: wrap;
       margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
     }
-    .intro p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
-    .presets { display: flex; gap: 8px; flex-wrap: wrap; }
+    .intro p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+    .presets { display: flex; gap: 6px; flex-wrap: wrap; }
     .grid {
       display: grid;
-      grid-template-columns: 420px 1fr;
-      gap: 20px;
+      grid-template-columns: 400px 1fr;
+      gap: 18px;
       align-items: start;
     }
-    @media (max-width: 960px) {
-      .grid { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 920px) { .grid { grid-template-columns: 1fr; } }
+
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 8px;
       overflow: hidden;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .card-head {
       background: var(--surface-2);
       border-bottom: 1px solid var(--border);
-      padding: 10px 16px;
-      font-size: 13px;
+      padding: 9px 14px;
+      font-size: 12px;
       font-weight: 600;
+      font-family: var(--mono);
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
     }
-    .card-body { padding: 16px; }
-    .action-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
+    .card-body { padding: 14px; }
+    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
     .action-grid .full { grid-column: 1 / -1; }
+
     .thread-item {
       border: 1px solid var(--border);
-      border-radius: 9px;
+      border-radius: 6px;
       padding: 10px 12px;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
       background: var(--bg);
     }
     .thread-item:last-child { margin-bottom: 0; }
@@ -181,74 +155,73 @@
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      margin-bottom: 5px;
+      margin-bottom: 4px;
       font-size: 11.5px;
       color: var(--muted);
       font-family: var(--mono);
     }
     .thread-text { font-size: 13px; margin-bottom: 8px; }
     .thread-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-    .pill {
+
+    .tag {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 2px 9px;
-      border-radius: 999px;
-      font-size: 11.5px;
-      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
       font-family: var(--mono);
+      border: 1px solid var(--border);
     }
-    .pill-red { background: var(--red-bg); color: var(--red); border: 1px solid rgba(248,81,73,.4); }
-    .pill-green { background: var(--green-bg); color: var(--green); border: 1px solid rgba(63,185,80,.45); }
-    .pill-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(210,153,34,.45); }
-    .pill-purple { background: var(--purple-bg); color: var(--purple); border: 1px solid rgba(163,113,247,.45); }
-    .pill-muted { background: var(--btn-bg); color: var(--muted); border: 1px solid var(--border); }
+    .tag-red { background: var(--red-bg); color: var(--red); border-color: transparent; }
+    .tag-green { background: var(--green-bg); color: var(--green); border-color: transparent; }
+    .tag-amber { background: var(--amber-bg); color: var(--amber); border-color: transparent; }
+    .tag-muted { background: var(--surface-2); color: var(--muted); }
 
     .dash-title {
-      font-size: 18px;
+      font-size: 16px;
       font-weight: 700;
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 10px;
       flex-wrap: wrap;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
       margin: 0 0 12px;
     }
     .alert-breaker {
       background: var(--amber-bg);
-      border-left: 4px solid var(--amber);
-      padding: 12px 14px;
-      border-radius: 6px;
+      border-left: 3px solid var(--amber);
+      padding: 10px 12px;
+      border-radius: 4px;
       margin: 12px 0;
-      font-size: 13px;
+      font-size: 12.5px;
     }
     .alert-sync {
       background: var(--green-bg);
-      border-left: 4px solid var(--green);
-      padding: 10px 14px;
-      border-radius: 6px;
+      border-left: 3px solid var(--green);
+      padding: 9px 12px;
+      border-radius: 4px;
       margin: 12px 0;
-      font-size: 13px;
+      font-size: 12.5px;
     }
-    .section-h {
-      font-size: 13.5px;
-      font-weight: 700;
-      margin: 16px 0 8px;
-    }
+    .section-h { font-size: 12.5px; font-weight: 600; font-family: var(--mono); color: var(--muted); margin: 14px 0 7px; }
     .check-row {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 7px 10px;
-      border-radius: 7px;
+      padding: 6px 10px;
+      border-radius: 6px;
       border: 1px solid var(--border);
       background: var(--bg);
       margin-bottom: 6px;
-      font-size: 13px;
+      font-size: 12.5px;
     }
-    .check-row.done { opacity: 0.7; text-decoration: line-through; }
+    .check-row.done { opacity: 0.6; text-decoration: line-through; }
     .gate-box {
-      border-radius: 10px;
-      padding: 14px 16px;
+      border-radius: 6px;
+      padding: 12px 14px;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -257,85 +230,80 @@
       margin-top: 14px;
       border: 1px solid var(--border);
     }
-    .gate-pass { background: var(--green-bg); border-color: rgba(63,185,80,.6); }
-    .gate-fail { background: var(--red-bg); border-color: rgba(248,81,73,.6); }
+    .gate-pass { background: var(--green-bg); border-color: var(--green); }
+    .gate-fail { background: var(--red-bg); border-color: var(--red); }
     .issue-row {
-      padding: 10px 12px;
-      border-radius: 8px;
+      padding: 9px 12px;
+      border-radius: 6px;
       border: 1px solid var(--border);
       background: var(--bg);
       margin-bottom: 8px;
-      font-size: 13px;
+      font-size: 12.5px;
     }
-    .muted { color: var(--muted); font-size: 12.5px; }
+    .muted { color: var(--muted); font-size: 12px; }
     .mono { font-family: var(--mono); }
-    details summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
-    .empty { color: var(--muted); font-size: 13px; font-style: italic; }
+    details summary { cursor: pointer; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+    .empty { color: var(--muted); font-size: 12.5px; }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-logo">🛡️</div>
-      <div>
-        <h1>PR Truce Playground</h1>
-        <span>Zero-login simulator · Experience 2–3 round PR convergence live</span>
-      </div>
+      <h1>pr-truce</h1>
+      <span>interactive convergence simulator</span>
     </div>
     <div class="top-actions">
-      <button class="cmd-pill" id="copyCmd" title="Copy CLI command">📋 npx pr-truce audit owner/repo</button>
-      <button class="btn" id="themeToggle">☀️ Light</button>
-      <a class="btn btn-primary" href="https://github.com/LL333111/pr-truce" target="_blank" rel="noreferrer">★ Star on GitHub</a>
+      <button class="cmd-pill" id="copyCmd" title="Copy CLI command">$ npx pr-truce audit owner/repo</button>
+      <button class="btn" id="themeToggle">Light</button>
+      <a class="btn" href="https://github.com/LL333111/pr-truce" target="_blank" rel="noreferrer">GitHub</a>
     </div>
   </header>
 
   <main class="container">
     <div class="intro">
       <div>
-        <strong>Simulate a Pull Request lifecycle below</strong>
-        <p>Watch how PR Truce separates real bugs from nits, locks Round 1, auto-defers via <code>/defer</code>, caps AI bot noise, and trips a 3-round circuit breaker.</p>
+        <strong>State machine sandbox</strong>
+        <p>Add blocking comments, nits, Round 2+ scope creep, or AI bot threads, then reply <code>/defer</code> or push new rounds to inspect gate behavior.</p>
       </div>
       <div class="presets">
-        <button class="btn" data-preset="typical">⚡ Typical PR (1 Blocking + 2 Nits)</button>
-        <button class="btn" data-preset="pingpong">🔥 4-Round Ping-Pong + AI Bot</button>
-        <button class="btn" data-preset="clean">✨ Reset Fresh PR</button>
+        <button class="btn" data-preset="typical">Typical PR (1 blocking, 2 nits)</button>
+        <button class="btn" data-preset="pingpong">4-round loop + bot noise</button>
+        <button class="btn" data-preset="clean">Empty PR</button>
       </div>
     </div>
 
     <div class="grid">
-      <!-- Left: Simulator Controls -->
       <div>
         <div class="card">
           <div class="card-head">
-            <span>🎮 Trigger PR Events</span>
-            <span class="pill pill-muted" id="roundBadgeLeft">Round 1 / 3</span>
+            <span>events</span>
+            <span class="tag tag-muted" id="roundBadgeLeft">round 1/3</span>
           </div>
           <div class="card-body">
             <div class="action-grid">
-              <button class="btn btn-danger" id="btnAddBlocking">🔴 + blocking: comment</button>
-              <button class="btn" id="btnAddNit">⚪ + nit: comment</button>
-              <button class="btn btn-amber" id="btnAddCreep">⚠️ + Round 2+ Scope Creep</button>
-              <button class="btn btn-purple" id="btnAddAi">🤖 + AI Bot nit</button>
-              <button class="btn full" id="btnPushRound">⬆️ Author pushes &amp; reviewer starts next round (+1 Round)</button>
-              <button class="btn full" id="btnSync">🎙️ Post /sync-resolved (clear circuit breaker)</button>
+              <button class="btn btn-red" id="btnAddBlocking">+ blocking thread</button>
+              <button class="btn" id="btnAddNit">+ nit thread</button>
+              <button class="btn btn-amber" id="btnAddCreep">+ Round 2+ scope creep</button>
+              <button class="btn" id="btnAddAi">+ AI bot nit</button>
+              <button class="btn full" id="btnPushRound">Author pushes &amp; reviewer starts next round (+1)</button>
+              <button class="btn full" id="btnSync">Post /sync-resolved (clear circuit breaker)</button>
             </div>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <span>💬 Active Review Threads</span>
-            <span class="muted" id="threadCount">0 threads</span>
+            <span>review threads</span>
+            <span class="muted" id="threadCount">0</span>
           </div>
           <div class="card-body" id="threadList"></div>
         </div>
       </div>
 
-      <!-- Right: Live PR Dashboard + Gate + Deferred Issues -->
       <div>
         <div class="card">
           <div class="card-head">
-            <span>🤖 github-actions <span class="muted">commented · Sticky Dashboard (updated in-place)</span></span>
+            <span>github-actions[bot] · sticky comment</span>
             <span id="prLabels"></span>
           </div>
           <div class="card-body" id="dashboardView"></div>
@@ -343,8 +311,8 @@
 
         <div class="card">
           <div class="card-head">
-            <span>📌 Auto-Created Follow-up Issues (via <code>/defer</code>)</span>
-            <span class="muted" id="issueCount">0 issues</span>
+            <span>follow-up issues created by /defer</span>
+            <span class="muted" id="issueCount">0</span>
           </div>
           <div class="card-body" id="issueList"></div>
         </div>
@@ -359,32 +327,25 @@
     let nextIssueNum = 413;
 
     const BLOCKING_SAMPLES = [
-      { path: "src/webhooks/retry.ts", line: 48, text: "blocking: Missing idempotency key check on retry" },
-      { path: "src/auth/rbac.ts", line: 27, text: "security: Verify tenant ownership before issuing refund" },
-      { path: "src/db/invoices.ts", line: 84, text: "bug: Unhandled null payload throws 500 on empty batch" },
+      { path: "src/webhooks/retry.ts", line: 48, text: "Missing idempotency key check on retry" },
+      { path: "src/auth/rbac.ts", line: 27, text: "Verify tenant ownership before issuing refund" },
+      { path: "src/db/invoices.ts", line: 84, text: "Unhandled null payload throws 500 on empty batch" },
     ];
     const NIT_SAMPLES = [
-      { path: "src/webhooks/retry.ts", line: 12, text: "nit: Rename `cfg` to `retryConfig` for clarity" },
-      { path: "src/webhooks/retry.ts", line: 63, text: "suggestion (non-blocking): Extract delay math into helper" },
-      { path: "src/auth/rbac.ts", line: 9, text: "nit: Prefer early return here" },
+      { path: "src/webhooks/retry.ts", line: 12, text: "Rename `cfg` to `retryConfig` for clarity" },
+      { path: "src/webhooks/retry.ts", line: 63, text: "Extract delay math into helper" },
+      { path: "src/auth/rbac.ts", line: 9, text: "Prefer early return here" },
     ];
     const CREEP_SAMPLES = [
-      { path: "src/legacy/billing.ts", line: 112, text: "suggestion: While we are here, could we refactor billing exports too?" },
-      { path: "src/routes/health.ts", line: 19, text: "nit: Untouched file — consider switching logger prefix" },
+      { path: "src/legacy/billing.ts", line: 112, text: "Untouched file: refactor billing exports while here" },
+      { path: "src/routes/health.ts", line: 19, text: "Untouched file: adjust logger prefix" },
     ];
     const AI_SAMPLES = [
-      { path: "src/webhooks/retry.ts", line: 71, text: "nitpick: Consider adding JSDoc to internal helper function" },
-      { path: "src/db/invoices.ts", line: 40, text: "suggestion: You could simplify this loop with Array.reduce" },
+      { path: "src/webhooks/retry.ts", line: 71, text: "Consider adding JSDoc to internal helper" },
+      { path: "src/db/invoices.ts", line: 40, text: "Loop could be simplified with Array.reduce" },
     ];
 
-    let state = {
-      round: 1,
-      syncCleared: false,
-      syncNote: "",
-      threads: [],
-      issues: [],
-    };
-
+    let state = { round: 1, syncCleared: false, syncNote: "", threads: [], issues: [] };
     function pick(arr, idx) { return arr[idx % arr.length]; }
 
     function loadPreset(name) {
@@ -395,16 +356,16 @@
       if (name === "typical") {
         state.threads = [
           { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 48, author: "@bob", isBot: false, severity: "blocking", label: "blocking", text: "Missing idempotency key check on retry", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 12, author: "@bob", isBot: false, severity: "non_blocking", label: "nit", text: "Rename `cfg` to `retryConfig` for clarity", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 63, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: "Extract exponential backoff math into helper", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
+          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 12, author: "@bob", isBot: false, severity: "non_blocking", label: "nit", text: "Rename `cfg` to `retryConfig`", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
+          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 63, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: "Extract backoff calculation into helper", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
         ];
       } else if (name === "pingpong") {
         state.round = 4;
         state.threads = [
           { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 48, author: "@bob", isBot: false, severity: "blocking", label: "blocking", text: "Disagree on retry queue backpressure interface", round: 1, resolved: false, deferred: false, scopeCreep: false, replies: 5 },
           { id: nextThreadId++, path: "src/auth/rbac.ts", line: 27, author: "@bob", isBot: false, severity: "blocking", label: "security", text: "Verify tenant ownership before refund", round: 1, resolved: true, deferred: false, scopeCreep: false, replies: 2 },
-          { id: nextThreadId++, path: "src/legacy/billing.ts", line: 112, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: "While here, refactor untouched billing export helper", round: 2, resolved: false, deferred: false, scopeCreep: true, replies: 1 },
-          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 71, author: "coderabbitai[bot]", isBot: true, severity: "non_blocking", label: "nitpick", text: "Consider adding JSDoc comments to private methods", round: 3, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
+          { id: nextThreadId++, path: "src/legacy/billing.ts", line: 112, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: "Untouched file: refactor billing export helper", round: 2, resolved: false, deferred: false, scopeCreep: true, replies: 1 },
+          { id: nextThreadId++, path: "src/webhooks/retry.ts", line: 71, author: "coderabbitai[bot]", isBot: true, severity: "non_blocking", label: "nitpick", text: "Consider adding JSDoc to private methods", round: 3, resolved: false, deferred: false, scopeCreep: false, replies: 1 },
         ];
       }
       render();
@@ -429,45 +390,41 @@
       const deferred = threads.filter((t) => t.deferred);
 
       const breakerReasons = [];
-      if (state.round > MAX_ROUNDS) breakerReasons.push(`Reached Round ${state.round} (limit: ${MAX_ROUNDS} rounds).`);
+      if (state.round > MAX_ROUNDS) breakerReasons.push(`Reached Round ${state.round} (limit: ${MAX_ROUNDS}).`);
       const hotThreads = threads.filter((t) => t.isPingPong);
-      if (hotThreads.length > 0) breakerReasons.push(`${hotThreads.length} thread(s) reached 4+ back-and-forth replies.`);
+      if (hotThreads.length > 0) breakerReasons.push(`${hotThreads.length} thread(s) reached 4+ replies.`);
 
       const tripped = breakerReasons.length > 0 && !state.syncCleared;
       const gatePassed = unresolvedBlocking.length === 0;
-      const waitingOn = gatePassed ? "ready" : "author";
-
-      return { threads, unresolvedBlocking, lockedContract, unresolvedNits, scopeCreep, aiSuppressed, deferred, breakerReasons, tripped, gatePassed, waitingOn };
+      return { threads, unresolvedBlocking, lockedContract, unresolvedNits, scopeCreep, aiSuppressed, deferred, breakerReasons, tripped, gatePassed };
     }
 
     function render() {
       const ev = evaluate();
-      document.getElementById("roundBadgeLeft").textContent = `Round ${state.round} / ${MAX_ROUNDS}`;
-      document.getElementById("threadCount").textContent = `${ev.threads.length} thread${ev.threads.length === 1 ? "" : "s"}`;
-      document.getElementById("issueCount").textContent = `${state.issues.length} issue${state.issues.length === 1 ? "" : "s"}`;
+      document.getElementById("roundBadgeLeft").textContent = `round ${state.round}/${MAX_ROUNDS}`;
+      document.getElementById("threadCount").textContent = String(ev.threads.length);
+      document.getElementById("issueCount").textContent = String(state.issues.length);
 
-      // Labels on PR
       document.getElementById("prLabels").innerHTML = ev.tripped
-        ? `<span class="pill pill-amber">label: needs-sync</span>`
+        ? `<span class="tag tag-amber">label: needs-sync</span>`
         : ev.gatePassed
-          ? `<span class="pill pill-green">ready-to-merge</span>`
-          : `<span class="pill pill-red">blocking-open</span>`;
+          ? `<span class="tag tag-green">gate: passing</span>`
+          : `<span class="tag tag-red">gate: action_required</span>`;
 
-      // Thread list controls
       const listEl = document.getElementById("threadList");
       if (ev.threads.length === 0) {
-        listEl.innerHTML = `<div class="empty">No review threads yet. Click any button above to simulate feedback!</div>`;
+        listEl.innerHTML = `<div class="empty">No review threads yet. Use the buttons above to add comments.</div>`;
       } else {
         listEl.innerHTML = ev.threads.map((t) => {
           const sevBadge = t.deferred
-            ? `<span class="pill pill-purple">deferred → #${t.issueNumber}</span>`
+            ? `<span class="tag tag-muted">deferred #${t.issueNumber}</span>`
             : t.resolved
-              ? `<span class="pill pill-green">resolved</span>`
+              ? `<span class="tag tag-green">resolved</span>`
               : t.suppressedByAiCap
-                ? `<span class="pill pill-purple">🤖 capped (Round &gt;${AI_MAX_ROUNDS})</span>`
+                ? `<span class="tag tag-muted">bot capped</span>`
                 : t.severity === "blocking"
-                  ? `<span class="pill pill-red">🔴 ${escapeHtml(t.label)}</span>`
-                  : `<span class="pill pill-muted">⚪ ${escapeHtml(t.label)}</span>`;
+                  ? `<span class="tag tag-red">${escapeHtml(t.label)}</span>`
+                  : `<span class="tag tag-muted">${escapeHtml(t.label)}</span>`;
           return `
             <div class="thread-item">
               <div class="thread-top">
@@ -476,26 +433,25 @@
               </div>
               <div class="thread-text">${escapeHtml(t.text)}</div>
               <div class="thread-actions">
-                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="resolveThread(${t.id})">✓ Resolve</button>` : ""}
-                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm btn-purple" onclick="deferThread(${t.id})">/defer → Issue</button>` : ""}
+                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="resolveThread(${t.id})">resolve</button>` : ""}
+                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="deferThread(${t.id})">/defer</button>` : ""}
                 ${!t.resolved && !t.deferred && t.severity === "blocking" ? `<button class="btn btn-sm" onclick="toggleSeverity(${t.id}, 'non_blocking')">/non-blocking</button>` : ""}
-                ${!t.resolved && !t.deferred && t.severity === "non_blocking" ? `<button class="btn btn-sm btn-danger" onclick="toggleSeverity(${t.id}, 'blocking')">/blocking</button>` : ""}
-                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="addReply(${t.id})">💬 +1 Reply (${t.replies})</button>` : ""}
+                ${!t.resolved && !t.deferred && t.severity === "non_blocking" ? `<button class="btn btn-sm btn-red" onclick="toggleSeverity(${t.id}, 'blocking')">/blocking</button>` : ""}
+                ${!t.resolved && !t.deferred ? `<button class="btn btn-sm" onclick="addReply(${t.id})">+reply (${t.replies})</button>` : ""}
               </div>
             </div>`;
         }).join("");
       }
 
-      // Sticky Dashboard preview
-      const statusBadge = ev.tripped
-        ? `<span class="pill pill-amber">🚨 CIRCUIT BREAKER TRIPPED</span>`
+      const statusTag = ev.tripped
+        ? `<span class="tag tag-amber">Circuit breaker tripped</span>`
         : ev.gatePassed
-          ? `<span class="pill pill-green">🟢 GATE PASSING</span>`
-          : `<span class="pill pill-red">🔴 ${ev.unresolvedBlocking.length} BLOCKING LEFT</span>`;
+          ? `<span class="tag tag-green">Gate passing</span>`
+          : `<span class="tag tag-red">${ev.unresolvedBlocking.length} blocking left</span>`;
 
-      const attentionHtml = ev.waitingOn === "ready"
-        ? `✅ <strong>Ready to Merge:</strong> <code class="mono">@alice</code> — <em>0 blocking left</em>`
-        : `👉 <strong>Waiting on Author:</strong> <code class="mono">@alice</code> — <em>${ev.unresolvedBlocking.length} unresolved blocking item(s)</em>`;
+      const attentionHtml = ev.gatePassed
+        ? `<strong>Ready to merge</strong> (<code>@alice</code>) — 0 blocking left`
+        : `<strong>Waiting on author:</strong> <code>@alice</code> — ${ev.unresolvedBlocking.length} unresolved blocking item(s)`;
 
       const gateTitle = ev.gatePassed
         ? (ev.unresolvedNits.length || ev.deferred.length)
@@ -505,21 +461,21 @@
 
       const breakerHtml = ev.tripped
         ? `<div class="alert-breaker">
-            <strong>⚠️ Review Circuit Breaker Tripped — Stop typing, switch to sync!</strong>
-            <ul style="margin:6px 0 8px 18px;padding:0;">${ev.breakerReasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
-            <div class="muted"><strong>Next step:</strong> Jump on a 5-min huddle &amp; post <code>/sync-resolved</code>, push a direct commit, or <code>/defer</code> non-essential threads.</div>
+            <strong>Review circuit breaker tripped — switch from async comments to sync.</strong>
+            <ul style="margin:6px 0 6px 18px;padding:0;">${ev.breakerReasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
+            <div class="muted">Next step: run a 5-min call and post <code>/sync-resolved</code>, push a direct commit, or <code>/defer</code> non-essential threads.</div>
           </div>`
         : state.syncCleared
-          ? `<div class="alert-sync">🕊️ <strong>Circuit breaker cleared via <code>/sync-resolved</code></strong>: <em>${escapeHtml(state.syncNote)}</em></div>`
+          ? `<div class="alert-sync">Circuit breaker cleared via <code>/sync-resolved</code>: <em>${escapeHtml(state.syncNote)}</em></div>`
           : "";
 
       const contractDone = ev.lockedContract.filter((t) => t.resolved || t.deferred).length;
       const contractHtml = ev.lockedContract.length > 0
-        ? `<div class="section-h">🔒 Locked Review Contract (Round 1) — ${contractDone}/${ev.lockedContract.length} cleared</div>` +
+        ? `<div class="section-h">Round 1 contract (${contractDone}/${ev.lockedContract.length})</div>` +
           ev.lockedContract.map((t) => `
             <div class="check-row ${(t.resolved || t.deferred) ? "done" : ""}">
               <span class="mono">${(t.resolved || t.deferred) ? "[x]" : "[ ]"}</span>
-              <span class="pill ${t.deferred ? "pill-purple" : "pill-red"}">${t.deferred ? `deferred #${t.issueNumber}` : escapeHtml(t.label)}</span>
+              <span class="tag ${t.deferred ? "tag-muted" : "tag-red"}">${t.deferred ? `deferred #${t.issueNumber}` : escapeHtml(t.label)}</span>
               <span>${escapeHtml(t.text)}</span>
               <span class="muted mono" style="margin-left:auto;">${escapeHtml(t.path)}:${t.line}</span>
             </div>`).join("")
@@ -527,44 +483,47 @@
 
       const laterBlocking = ev.unresolvedBlocking.filter((t) => !t.isLockedContract);
       const laterBlockingHtml = laterBlocking.length > 0
-        ? `<div class="section-h">🔴 Blocking Items Added in Round 2+ (${laterBlocking.length})</div>` +
+        ? `<div class="section-h">Blocking added in Round 2+ (${laterBlocking.length})</div>` +
           laterBlocking.map((t) => `
             <div class="check-row">
               <span class="mono">[ ]</span>
-              <span class="pill pill-red">${escapeHtml(t.label)}</span>
-              <span>${escapeHtml(t.text)} ${t.scopeCreep ? '<span class="pill pill-amber">scope creep?</span>' : ""}</span>
+              <span class="tag tag-red">${escapeHtml(t.label)}</span>
+              <span>${escapeHtml(t.text)} ${t.scopeCreep ? '<span class="tag tag-amber">scope creep</span>' : ""}</span>
               <span class="muted mono" style="margin-left:auto;">R${t.round}</span>
             </div>`).join("")
         : "";
 
       const creepNits = ev.scopeCreep.filter((t) => t.severity === "non_blocking");
       const creepHtml = creepNits.length > 0
-        ? `<div class="section-h">⚠️ New in Round 2+ (Scope Creep — ${creepNits.length})</div>` +
-          creepNits.map((t) => `<div class="check-row"><span>${escapeHtml(t.text)}</span><span class="muted mono" style="margin-left:auto;">reply /defer</span></div>`).join("")
+        ? `<div class="section-h">New in Round 2+ — non-blocking scope creep (${creepNits.length})</div>` +
+          creepNits.map((t) => `<div class="check-row"><span>${escapeHtml(t.text)}</span><span class="muted mono" style="margin-left:auto;">/defer</span></div>`).join("")
         : "";
 
       const nitsHtml = ev.unresolvedNits.length > 0
-        ? `<details style="margin-top:12px;" open><summary>⚪ Non-Blocking / Nits (${ev.unresolvedNits.length}) — does not block merge</summary>
-            <div style="margin-top:8px;">${ev.unresolvedNits.map((t) => `<div class="check-row"><span class="pill pill-muted">${escapeHtml(t.label)}</span><span>${escapeHtml(t.text)}</span></div>`).join("")}</div>
+        ? `<details style="margin-top:12px;" open><summary>Non-blocking / nits (${ev.unresolvedNits.length}) — ignored by gate</summary>
+            <div style="margin-top:8px;">${ev.unresolvedNits.map((t) => `<div class="check-row"><span class="tag tag-muted">${escapeHtml(t.label)}</span><span>${escapeHtml(t.text)}</span></div>`).join("")}</div>
           </details>`
         : "";
 
       const aiHtml = ev.aiSuppressed.length > 0
-        ? `<p class="muted" style="margin-top:12px;">🤖 <em>AI Bot Policy capped <strong>${ev.aiSuppressed.length}</strong> new non-critical AI comment(s) after Round ${AI_MAX_ROUNDS}.</em></p>`
+        ? `<p class="muted" style="margin-top:10px;"><em>AI bot policy capped <strong>${ev.aiSuppressed.length}</strong> non-critical bot comment(s) after Round ${AI_MAX_ROUNDS}.</em></p>`
         : "";
 
       const gateHtml = `
         <div class="gate-box ${ev.gatePassed ? "gate-pass" : "gate-fail"}">
           <div>
-            <strong>${ev.gatePassed ? "✅ PR Truce Gate — Passing" : "❌ PR Truce Gate — Action Required"}</strong>
+            <strong>PR Truce Gate — ${ev.gatePassed ? "Passing" : "Action required"}</strong>
             <div class="muted">${escapeHtml(gateTitle)}</div>
           </div>
-          <span class="pill ${ev.gatePassed ? "pill-green" : "pill-red"}">${ev.gatePassed ? "MERGE UNBLOCKED" : "BLOCKED"}</span>
+          <span class="tag ${ev.gatePassed ? "tag-green" : "tag-red"}">${ev.gatePassed ? "PASS" : "BLOCKED"}</span>
         </div>`;
 
       document.getElementById("dashboardView").innerHTML = `
-        <div class="dash-title">🛡️ PR Truce — Round ${state.round} / ${MAX_ROUNDS} ${statusBadge}</div>
-        <div style="font-size:13.5px;margin-bottom:4px;">${attentionHtml}</div>
+        <div class="dash-title">
+          <span>PR Truce <span class="muted mono" style="font-weight:400;">· Round ${state.round}/${MAX_ROUNDS}</span></span>
+          ${statusTag}
+        </div>
+        <div style="font-size:13px;margin-bottom:3px;">${attentionHtml}</div>
         <div class="muted"><strong>Gate (<code>PR Truce Gate</code>):</strong> ${escapeHtml(gateTitle)}</div>
         ${breakerHtml}
         ${contractHtml}
@@ -575,104 +534,78 @@
         ${gateHtml}
       `;
 
-      // Issues panel
       const issueEl = document.getElementById("issueList");
       if (state.issues.length === 0) {
-        issueEl.innerHTML = `<div class="empty">Click <code>/defer → Issue</code> on any review thread to watch PR Truce create a linked Follow-up Issue and immediately unblock the gate.</div>`;
+        issueEl.innerHTML = `<div class="empty">Click <code>/defer</code> on any thread to generate a linked follow-up issue and clear it from the gate.</div>`;
       } else {
         issueEl.innerHTML = state.issues.map((iss) => `
           <div class="issue-row">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
               <strong>#${iss.number} ${escapeHtml(iss.title)}</strong>
-              <span><span class="pill pill-purple">pr-truce:deferred</span> <span class="pill pill-muted">follow-up</span></span>
+              <span><span class="tag tag-muted">pr-truce:deferred</span> <span class="tag tag-muted">follow-up</span></span>
             </div>
             <div class="muted mono" style="margin-top:4px;">From PR #412 · ${escapeHtml(iss.path)}:${iss.line}</div>
           </div>`).join("");
       }
     }
 
-    window.resolveThread = (id) => {
-      const t = state.threads.find((x) => x.id === id);
-      if (t) { t.resolved = true; render(); }
-    };
+    window.resolveThread = (id) => { const t = state.threads.find((x) => x.id === id); if (t) { t.resolved = true; render(); } };
     window.deferThread = (id) => {
       const t = state.threads.find((x) => x.id === id);
       if (t && !t.deferred) {
         const num = nextIssueNum++;
-        t.deferred = true;
-        t.severity = "non_blocking";
-        t.issueNumber = num;
+        t.deferred = true; t.severity = "non_blocking"; t.issueNumber = num;
         state.issues.unshift({ number: num, title: t.text, path: t.path, line: t.line });
         render();
       }
     };
     window.toggleSeverity = (id, sev) => {
       const t = state.threads.find((x) => x.id === id);
-      if (t) {
-        t.severity = sev;
-        t.label = sev === "blocking" ? "blocking" : "non-blocking";
-        render();
-      }
+      if (t) { t.severity = sev; t.label = sev === "blocking" ? "blocking" : "non-blocking"; render(); }
     };
     window.addReply = (id) => {
       const t = state.threads.find((x) => x.id === id);
-      if (t) {
-        t.replies += 1;
-        state.syncCleared = false;
-        render();
-      }
+      if (t) { t.replies += 1; state.syncCleared = false; render(); }
     };
 
     document.getElementById("btnAddBlocking").onclick = () => {
       const s = pick(BLOCKING_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "blocking", label: "blocking", text: s.text.replace(/^[a-z]+:\s*/i, ""), round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
+      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "blocking", label: "blocking", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
       render();
     };
     document.getElementById("btnAddNit").onclick = () => {
       const s = pick(NIT_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "non_blocking", label: "nit", text: s.text.replace(/^[^:]+:\s*/, ""), round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
+      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "non_blocking", label: "nit", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
       render();
     };
     document.getElementById("btnAddCreep").onclick = () => {
       if (state.round < 2) state.round = 2;
       const s = pick(CREEP_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: s.text.replace(/^[^:]+:\s*/, ""), round: state.round, resolved: false, deferred: false, scopeCreep: true, replies: 1 });
+      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "@bob", isBot: false, severity: "non_blocking", label: "suggestion", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: true, replies: 1 });
       render();
     };
     document.getElementById("btnAddAi").onclick = () => {
       if (state.round < 3) state.round = 3;
       const s = pick(AI_SAMPLES, nextThreadId);
-      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "coderabbitai[bot]", isBot: true, severity: "non_blocking", label: "nitpick", text: s.text.replace(/^[^:]+:\s*/, ""), round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
+      state.threads.push({ id: nextThreadId++, path: s.path, line: s.line, author: "coderabbitai[bot]", isBot: true, severity: "non_blocking", label: "nitpick", text: s.text, round: state.round, resolved: false, deferred: false, scopeCreep: false, replies: 1 });
       render();
     };
-    document.getElementById("btnPushRound").onclick = () => {
-      state.round += 1;
-      state.syncCleared = false;
-      render();
-    };
-    document.getElementById("btnSync").onclick = () => {
-      state.syncCleared = true;
-      state.syncNote = "Aligned on a 5-min huddle — keeping current interface for v1";
-      render();
-    };
+    document.getElementById("btnPushRound").onclick = () => { state.round += 1; state.syncCleared = false; render(); };
+    document.getElementById("btnSync").onclick = () => { state.syncCleared = true; state.syncNote = "Aligned on a 5-min call; keeping current signature for v1"; render(); };
 
-    document.querySelectorAll("[data-preset]").forEach((btn) => {
-      btn.onclick = () => loadPreset(btn.dataset.preset);
-    });
-
+    document.querySelectorAll("[data-preset]").forEach((btn) => { btn.onclick = () => loadPreset(btn.dataset.preset); });
     document.getElementById("themeToggle").onclick = (e) => {
       const html = document.documentElement;
       const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
       html.setAttribute("data-theme", next);
-      e.target.textContent = next === "dark" ? "☀️ Light" : "🌙 Dark";
+      e.target.textContent = next === "dark" ? "Light" : "Dark";
     };
-
     document.getElementById("copyCmd").onclick = async (e) => {
       const cmd = "npx pr-truce audit owner/repo";
       try {
         await navigator.clipboard.writeText(cmd);
-        e.target.textContent = "✅ Copied: " + cmd;
-        setTimeout(() => { e.target.textContent = "📋 " + cmd; }, 1800);
+        e.target.textContent = "Copied: " + cmd;
+        setTimeout(() => { e.target.textContent = "$ " + cmd; }, 1600);
       } catch {}
     };
 

@@ -22,31 +22,28 @@ function formatAttention(state: ConvergenceState): string {
 
   switch (waitingOn) {
     case "draft":
-      return `📝 **Draft** (${mentions})`;
+      return `**Draft** (${mentions})`;
     case "ready":
-      return `✅ **Ready to Merge** (${mentions})`;
+      return `**Ready to merge** (${mentions})`;
     case "author":
-      return `👉 **Waiting on Author:** ${mentions} — _${reason}_`;
+      return `**Waiting on author:** ${mentions} — _${reason}_`;
     case "reviewer":
-      return `👀 **Waiting on Reviewer:** ${mentions} — _${reason}_`;
+      return `**Waiting on reviewer:** ${mentions} — _${reason}_`;
   }
 }
 
 export function renderDashboard(state: ConvergenceState, config: TruceConfig): string {
   const lines: string[] = [DASHBOARD_MARKER];
 
-  const roundText =
-    state.currentRound === 0
-      ? `Round 0 / ${state.maxRounds}`
-      : `Round ${state.currentRound} / ${state.maxRounds}`;
+  const roundText = `Round ${state.currentRound}/${state.maxRounds}`;
 
-  const statusBadge = state.circuitBreaker.tripped
-    ? "🚨 CIRCUIT BREAKER TRIPPED"
+  const statusLabel = state.circuitBreaker.tripped
+    ? "Circuit breaker tripped"
     : state.gate.passed
-      ? "🟢 GATE PASSING"
-      : `🔴 ${state.unresolvedBlocking.length} BLOCKING LEFT`;
+      ? "Gate passing"
+      : `${state.unresolvedBlocking.length} blocking left`;
 
-  lines.push(`## 🛡️ PR Truce — ${roundText} · ${statusBadge}`);
+  lines.push(`### PR Truce · ${roundText} · ${statusLabel}`);
   lines.push("");
   lines.push(
     `${formatAttention(state)}  \n**Gate (\`${state.gate.checkName}\`):** ${state.gate.title}`,
@@ -56,25 +53,25 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
   // Circuit Breaker Banner
   if (state.circuitBreaker.tripped) {
     lines.push("> [!WARNING]");
-    lines.push("> **Review Circuit Breaker Tripped — Stop typing, switch to sync!**");
+    lines.push("> **Review circuit breaker tripped — switch from async comments to sync.**");
     for (const reason of state.circuitBreaker.reasons) {
       lines.push(`> - ${reason}`);
     }
     lines.push(">");
-    lines.push("> **Next step (pick one):**");
-    lines.push("> 1. Jump on a **5-minute voice huddle**, align, and post `/sync-resolved <decision>` here.");
-    lines.push("> 2. **Take the wheel:** Reviewer pushes a direct commit to this PR branch instead of describing more tweaks.");
-    lines.push("> 3. Reply `/defer` on any non-essential thread to move it into a tracked follow-up issue.");
+    lines.push("> Next step (pick one):");
+    lines.push("> 1. Run a 5-minute call, align, and post `/sync-resolved <decision>` here.");
+    lines.push("> 2. Reviewer pushes a direct commit to this branch instead of requesting another round.");
+    lines.push("> 3. Reply `/defer` on non-essential threads to track them as follow-up issues.");
     if (config.circuit_breaker.escalate_to.length > 0) {
       const pings = config.circuit_breaker.escalate_to
         .map((h) => (h.startsWith("@") ? h : `@${h}`))
         .join(" ");
-      lines.push(`> 4. Escalation contact: ${pings}`);
+      lines.push(`> 4. Escalation: ${pings}`);
     }
     lines.push("");
   } else if (state.circuitBreaker.clearedBySync) {
     const noteSuffix = state.circuitBreaker.syncNote ? `: _${state.circuitBreaker.syncNote}_` : "";
-    lines.push(`> 🕊️ **Circuit breaker cleared via \`/sync-resolved\`**${noteSuffix}`);
+    lines.push(`> Circuit breaker cleared via \`/sync-resolved\`${noteSuffix}`);
     lines.push("");
   }
 
@@ -82,12 +79,12 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
   if (state.lockedContractItems.length > 0) {
     const done = state.lockedContractItems.filter((t) => t.thread.isResolved).length;
     lines.push(
-      `### 🔒 Locked Review Contract (Round ${config.lock_contract_round}) — ${done}/${state.lockedContractItems.length} done`,
+      `#### Round ${config.lock_contract_round} contract (${done}/${state.lockedContractItems.length})`,
     );
     for (const item of state.lockedContractItems) {
       const box = item.thread.isResolved ? "[x]" : "[ ]";
-      const tag = item.label ? `**\`${item.label}\`** ` : "";
-      const pingPong = item.isPingPongThread ? ` _(🔥 ${item.replyCount} replies)_` : "";
+      const tag = item.label ? `\`${item.label}\` ` : "";
+      const pingPong = item.isPingPongThread ? ` _(${item.replyCount} replies)_` : "";
       lines.push(`- ${box} ${tag}${formatSummaryText(item)} — ${formatLocation(item)}${pingPong}`);
     }
     lines.push("");
@@ -96,10 +93,10 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
   // Additional Unresolved Blocking Items (Round 2+)
   const laterBlocking = state.unresolvedBlocking.filter((t) => !t.isLockedContractItem);
   if (laterBlocking.length > 0) {
-    lines.push(`### 🔴 Blocking Items Added in Round 2+ (${laterBlocking.length})`);
+    lines.push(`#### Blocking added in Round 2+ (${laterBlocking.length})`);
     for (const item of laterBlocking) {
-      const tag = item.label ? `**\`${item.label}\`** ` : "";
-      const creep = item.isScopeCreep ? " ⚠️ _possible scope creep — consider `/defer`_" : "";
+      const tag = item.label ? `\`${item.label}\` ` : "";
+      const creep = item.isScopeCreep ? " _(scope creep — consider `/defer`)_" : "";
       lines.push(
         `- [ ] ${tag}${formatSummaryText(item)} — ${formatLocation(item)} (Round ${item.originRound})${creep}`,
       );
@@ -107,13 +104,13 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
     lines.push("");
   }
 
-  // Scope Creep Warning (non-blocking or blocking threads opened after Round 1)
+  // Scope Creep Warning (non-blocking threads opened after Round 1)
   const nonBlockingCreep = state.scopeCreepThreads.filter((t) => t.severity === "non_blocking");
   if (nonBlockingCreep.length > 0) {
-    lines.push(`### ⚠️ New in Round 2+ (Non-Blocking Scope Creep — ${nonBlockingCreep.length})`);
+    lines.push(`#### New in Round 2+ — non-blocking scope creep (${nonBlockingCreep.length})`);
     for (const item of nonBlockingCreep) {
       lines.push(
-        `- ${formatSummaryText(item)} — ${formatLocation(item)} (Round ${item.originRound}) · reply \`/defer\` to create a follow-up issue`,
+        `- ${formatSummaryText(item)} — ${formatLocation(item)} (Round ${item.originRound}) · reply \`/defer\` to open a follow-up issue`,
       );
     }
     lines.push("");
@@ -122,11 +119,11 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
   // Unresolved Non-Blocking / Nits (Collapsible so it stays ultra clean)
   if (state.unresolvedNonBlocking.length > 0) {
     lines.push(
-      `<details><summary>⚪ Non-Blocking / Nits (${state.unresolvedNonBlocking.length}) — does not block merge</summary>`,
+      `<details><summary>Non-blocking / nits (${state.unresolvedNonBlocking.length}) — ignored by gate</summary>`,
     );
     lines.push("");
     for (const item of state.unresolvedNonBlocking) {
-      const badge = item.isBotOrigin ? "🤖 " : "";
+      const badge = item.isBotOrigin ? "`bot` " : "";
       const tag = item.label ? `\`${item.label}\` ` : "";
       lines.push(`- ${badge}${tag}${formatSummaryText(item)} — ${formatLocation(item)}`);
     }
@@ -138,29 +135,27 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
   // AI Bot Noise Suppression Notice
   if (state.aiSuppressedThreads.length > 0) {
     lines.push(
-      `_🤖 AI Bot Policy capped **${state.aiSuppressedThreads.length}** new non-critical AI comment(s) after Round ${config.ai_bot_policy.max_rounds}._`,
+      `_AI bot policy capped **${state.aiSuppressedThreads.length}** non-critical bot comment(s) after Round ${config.ai_bot_policy.max_rounds}._`,
     );
     lines.push("");
   }
 
   // Quick command reference footer
-  lines.push("<details><summary>⚡ Slash Commands</summary>");
+  lines.push("<details><summary>Commands</summary>");
   lines.push("");
   lines.push("| Command | Where | Effect |");
   lines.push("| :--- | :--- | :--- |");
-  lines.push("| `/defer [title]` | Review thread reply | Converts thread into a tracked follow-up Issue and resolves it |");
-  lines.push("| `/non-blocking` | Review thread reply | Downgrades thread to non-blocking (won't block gate) |");
+  lines.push("| `/defer [title]` | Review thread reply | Creates a follow-up issue and clears thread from gate |");
+  lines.push("| `/non-blocking` | Review thread reply | Downgrades thread to non-blocking |");
   lines.push("| `/blocking` | Review thread reply | Marks thread as mandatory blocking |");
-  lines.push("| `/sync-resolved [note]` | PR comment | Logs voice/huddle decision & clears circuit breaker |");
-  lines.push("| `/truce` | PR comment | Refreshes this convergence dashboard |");
+  lines.push("| `/sync-resolved [note]` | PR comment | Logs sync decision and clears circuit breaker |");
+  lines.push("| `/truce` | PR comment | Refreshes this status comment |");
   lines.push("");
   lines.push("</details>");
 
   if (config.dashboard.show_footer) {
     lines.push("");
-    lines.push(
-      '<sub>🛡️ Powered by <a href="https://github.com/LL333111/pr-truce">PR Truce</a> · End 12-round PR ping-pong</sub>',
-    );
+    lines.push('<sub>Generated by <a href="https://github.com/LL333111/pr-truce">pr-truce</a></sub>');
   }
 
   return lines.join("\n");

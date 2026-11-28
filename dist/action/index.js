@@ -8053,20 +8053,20 @@ function formatAttention(state) {
   const mentions = actors.length > 0 ? actors.map((a) => `\`@${a}\``).join(", ") : "unassigned";
   switch (waitingOn) {
     case "draft":
-      return `\u{1F4DD} **Draft** (${mentions})`;
+      return `**Draft** (${mentions})`;
     case "ready":
-      return `\u2705 **Ready to Merge** (${mentions})`;
+      return `**Ready to merge** (${mentions})`;
     case "author":
-      return `\u{1F449} **Waiting on Author:** ${mentions} \u2014 _${reason}_`;
+      return `**Waiting on author:** ${mentions} \u2014 _${reason}_`;
     case "reviewer":
-      return `\u{1F440} **Waiting on Reviewer:** ${mentions} \u2014 _${reason}_`;
+      return `**Waiting on reviewer:** ${mentions} \u2014 _${reason}_`;
   }
 }
 function renderDashboard(state, config) {
   const lines = [DASHBOARD_MARKER];
-  const roundText = state.currentRound === 0 ? `Round 0 / ${state.maxRounds}` : `Round ${state.currentRound} / ${state.maxRounds}`;
-  const statusBadge = state.circuitBreaker.tripped ? "\u{1F6A8} CIRCUIT BREAKER TRIPPED" : state.gate.passed ? "\u{1F7E2} GATE PASSING" : `\u{1F534} ${state.unresolvedBlocking.length} BLOCKING LEFT`;
-  lines.push(`## \u{1F6E1}\uFE0F PR Truce \u2014 ${roundText} \xB7 ${statusBadge}`);
+  const roundText = `Round ${state.currentRound}/${state.maxRounds}`;
+  const statusLabel = state.circuitBreaker.tripped ? "Circuit breaker tripped" : state.gate.passed ? "Gate passing" : `${state.unresolvedBlocking.length} blocking left`;
+  lines.push(`### PR Truce \xB7 ${roundText} \xB7 ${statusLabel}`);
   lines.push("");
   lines.push(
     `${formatAttention(state)}  
@@ -8075,44 +8075,44 @@ function renderDashboard(state, config) {
   lines.push("");
   if (state.circuitBreaker.tripped) {
     lines.push("> [!WARNING]");
-    lines.push("> **Review Circuit Breaker Tripped \u2014 Stop typing, switch to sync!**");
+    lines.push("> **Review circuit breaker tripped \u2014 switch from async comments to sync.**");
     for (const reason of state.circuitBreaker.reasons) {
       lines.push(`> - ${reason}`);
     }
     lines.push(">");
-    lines.push("> **Next step (pick one):**");
-    lines.push("> 1. Jump on a **5-minute voice huddle**, align, and post `/sync-resolved <decision>` here.");
-    lines.push("> 2. **Take the wheel:** Reviewer pushes a direct commit to this PR branch instead of describing more tweaks.");
-    lines.push("> 3. Reply `/defer` on any non-essential thread to move it into a tracked follow-up issue.");
+    lines.push("> Next step (pick one):");
+    lines.push("> 1. Run a 5-minute call, align, and post `/sync-resolved <decision>` here.");
+    lines.push("> 2. Reviewer pushes a direct commit to this branch instead of requesting another round.");
+    lines.push("> 3. Reply `/defer` on non-essential threads to track them as follow-up issues.");
     if (config.circuit_breaker.escalate_to.length > 0) {
       const pings = config.circuit_breaker.escalate_to.map((h) => h.startsWith("@") ? h : `@${h}`).join(" ");
-      lines.push(`> 4. Escalation contact: ${pings}`);
+      lines.push(`> 4. Escalation: ${pings}`);
     }
     lines.push("");
   } else if (state.circuitBreaker.clearedBySync) {
     const noteSuffix = state.circuitBreaker.syncNote ? `: _${state.circuitBreaker.syncNote}_` : "";
-    lines.push(`> \u{1F54A}\uFE0F **Circuit breaker cleared via \`/sync-resolved\`**${noteSuffix}`);
+    lines.push(`> Circuit breaker cleared via \`/sync-resolved\`${noteSuffix}`);
     lines.push("");
   }
   if (state.lockedContractItems.length > 0) {
     const done = state.lockedContractItems.filter((t) => t.thread.isResolved).length;
     lines.push(
-      `### \u{1F512} Locked Review Contract (Round ${config.lock_contract_round}) \u2014 ${done}/${state.lockedContractItems.length} done`
+      `#### Round ${config.lock_contract_round} contract (${done}/${state.lockedContractItems.length})`
     );
     for (const item of state.lockedContractItems) {
       const box = item.thread.isResolved ? "[x]" : "[ ]";
-      const tag = item.label ? `**\`${item.label}\`** ` : "";
-      const pingPong = item.isPingPongThread ? ` _(\u{1F525} ${item.replyCount} replies)_` : "";
+      const tag = item.label ? `\`${item.label}\` ` : "";
+      const pingPong = item.isPingPongThread ? ` _(${item.replyCount} replies)_` : "";
       lines.push(`- ${box} ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}${pingPong}`);
     }
     lines.push("");
   }
   const laterBlocking = state.unresolvedBlocking.filter((t) => !t.isLockedContractItem);
   if (laterBlocking.length > 0) {
-    lines.push(`### \u{1F534} Blocking Items Added in Round 2+ (${laterBlocking.length})`);
+    lines.push(`#### Blocking added in Round 2+ (${laterBlocking.length})`);
     for (const item of laterBlocking) {
-      const tag = item.label ? `**\`${item.label}\`** ` : "";
-      const creep = item.isScopeCreep ? " \u26A0\uFE0F _possible scope creep \u2014 consider `/defer`_" : "";
+      const tag = item.label ? `\`${item.label}\` ` : "";
+      const creep = item.isScopeCreep ? " _(scope creep \u2014 consider `/defer`)_" : "";
       lines.push(
         `- [ ] ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound})${creep}`
       );
@@ -8121,21 +8121,21 @@ function renderDashboard(state, config) {
   }
   const nonBlockingCreep = state.scopeCreepThreads.filter((t) => t.severity === "non_blocking");
   if (nonBlockingCreep.length > 0) {
-    lines.push(`### \u26A0\uFE0F New in Round 2+ (Non-Blocking Scope Creep \u2014 ${nonBlockingCreep.length})`);
+    lines.push(`#### New in Round 2+ \u2014 non-blocking scope creep (${nonBlockingCreep.length})`);
     for (const item of nonBlockingCreep) {
       lines.push(
-        `- ${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound}) \xB7 reply \`/defer\` to create a follow-up issue`
+        `- ${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound}) \xB7 reply \`/defer\` to open a follow-up issue`
       );
     }
     lines.push("");
   }
   if (state.unresolvedNonBlocking.length > 0) {
     lines.push(
-      `<details><summary>\u26AA Non-Blocking / Nits (${state.unresolvedNonBlocking.length}) \u2014 does not block merge</summary>`
+      `<details><summary>Non-blocking / nits (${state.unresolvedNonBlocking.length}) \u2014 ignored by gate</summary>`
     );
     lines.push("");
     for (const item of state.unresolvedNonBlocking) {
-      const badge = item.isBotOrigin ? "\u{1F916} " : "";
+      const badge = item.isBotOrigin ? "`bot` " : "";
       const tag = item.label ? `\`${item.label}\` ` : "";
       lines.push(`- ${badge}${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}`);
     }
@@ -8145,26 +8145,24 @@ function renderDashboard(state, config) {
   }
   if (state.aiSuppressedThreads.length > 0) {
     lines.push(
-      `_\u{1F916} AI Bot Policy capped **${state.aiSuppressedThreads.length}** new non-critical AI comment(s) after Round ${config.ai_bot_policy.max_rounds}._`
+      `_AI bot policy capped **${state.aiSuppressedThreads.length}** non-critical bot comment(s) after Round ${config.ai_bot_policy.max_rounds}._`
     );
     lines.push("");
   }
-  lines.push("<details><summary>\u26A1 Slash Commands</summary>");
+  lines.push("<details><summary>Commands</summary>");
   lines.push("");
   lines.push("| Command | Where | Effect |");
   lines.push("| :--- | :--- | :--- |");
-  lines.push("| `/defer [title]` | Review thread reply | Converts thread into a tracked follow-up Issue and resolves it |");
-  lines.push("| `/non-blocking` | Review thread reply | Downgrades thread to non-blocking (won't block gate) |");
+  lines.push("| `/defer [title]` | Review thread reply | Creates a follow-up issue and clears thread from gate |");
+  lines.push("| `/non-blocking` | Review thread reply | Downgrades thread to non-blocking |");
   lines.push("| `/blocking` | Review thread reply | Marks thread as mandatory blocking |");
-  lines.push("| `/sync-resolved [note]` | PR comment | Logs voice/huddle decision & clears circuit breaker |");
-  lines.push("| `/truce` | PR comment | Refreshes this convergence dashboard |");
+  lines.push("| `/sync-resolved [note]` | PR comment | Logs sync decision and clears circuit breaker |");
+  lines.push("| `/truce` | PR comment | Refreshes this status comment |");
   lines.push("");
   lines.push("</details>");
   if (config.dashboard.show_footer) {
     lines.push("");
-    lines.push(
-      '<sub>\u{1F6E1}\uFE0F Powered by <a href="https://github.com/LL333111/pr-truce">PR Truce</a> \xB7 End 12-round PR ping-pong</sub>'
-    );
+    lines.push('<sub>Generated by <a href="https://github.com/LL333111/pr-truce">pr-truce</a></sub>');
   }
   return lines.join("\n");
 }
@@ -8794,13 +8792,13 @@ async function runAction() {
           }
           const rootCommentId = Number.parseInt(targetThread.comments[0]?.id ?? commentId, 10);
           if (Number.isFinite(rootCommentId)) {
-            const resolveNote = resolved ? "Thread automatically resolved so this PR can converge." : "Marked deferred (non-blocking) by PR Truce Gate \u2014 feel free to click **Resolve conversation**.";
+            const resolveNote = resolved ? "Thread resolved by PR Truce." : "Marked non-blocking by PR Truce Gate; resolve this conversation whenever convenient.";
             await client.replyToReviewComment(
               owner,
               repo,
               prNumber,
               rootCommentId,
-              `\u2705 Deferred to follow-up issue #${issue.number} (${issue.url}). ${resolveNote}`
+              `Deferred to follow-up issue #${issue.number} (${issue.url}). ${resolveNote}`
             ).catch((err) => console.warn(`[pr-truce] Could not reply to thread: ${String(err)}`));
           }
           console.log(

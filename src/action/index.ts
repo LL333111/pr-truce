@@ -152,15 +152,15 @@ export async function runAction(): Promise<void> {
           const rootCommentId = Number.parseInt(targetThread.comments[0]?.id ?? commentId, 10);
           if (Number.isFinite(rootCommentId)) {
             const resolveNote = resolved
-              ? "Thread automatically resolved so this PR can converge."
-              : "Marked deferred (non-blocking) by PR Truce Gate — feel free to click **Resolve conversation**.";
+              ? "Thread resolved by PR Truce."
+              : "Marked non-blocking by PR Truce Gate; resolve this conversation whenever convenient.";
             await client
               .replyToReviewComment(
                 owner,
                 repo,
                 prNumber,
                 rootCommentId,
-                `✅ Deferred to follow-up issue #${issue.number} (${issue.url}). ${resolveNote}`,
+                `Deferred to follow-up issue #${issue.number} (${issue.url}). ${resolveNote}`,
               )
               .catch((err) => console.warn(`[pr-truce] Could not reply to thread: ${String(err)}`));
           }

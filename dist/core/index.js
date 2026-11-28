@@ -8048,20 +8048,20 @@ function formatAttention(state) {
   const mentions = actors.length > 0 ? actors.map((a) => `\`@${a}\``).join(", ") : "unassigned";
   switch (waitingOn) {
     case "draft":
-      return `\u{1F4DD} **Draft** (${mentions})`;
+      return `**Draft** (${mentions})`;
     case "ready":
-      return `\u2705 **Ready to Merge** (${mentions})`;
+      return `**Ready to merge** (${mentions})`;
     case "author":
-      return `\u{1F449} **Waiting on Author:** ${mentions} \u2014 _${reason}_`;
+      return `**Waiting on author:** ${mentions} \u2014 _${reason}_`;
     case "reviewer":
-      return `\u{1F440} **Waiting on Reviewer:** ${mentions} \u2014 _${reason}_`;
+      return `**Waiting on reviewer:** ${mentions} \u2014 _${reason}_`;
   }
 }
 function renderDashboard(state, config) {
   const lines = [DASHBOARD_MARKER];
-  const roundText = state.currentRound === 0 ? `Round 0 / ${state.maxRounds}` : `Round ${state.currentRound} / ${state.maxRounds}`;
-  const statusBadge = state.circuitBreaker.tripped ? "\u{1F6A8} CIRCUIT BREAKER TRIPPED" : state.gate.passed ? "\u{1F7E2} GATE PASSING" : `\u{1F534} ${state.unresolvedBlocking.length} BLOCKING LEFT`;
-  lines.push(`## \u{1F6E1}\uFE0F PR Truce \u2014 ${roundText} \xB7 ${statusBadge}`);
+  const roundText = `Round ${state.currentRound}/${state.maxRounds}`;
+  const statusLabel = state.circuitBreaker.tripped ? "Circuit breaker tripped" : state.gate.passed ? "Gate passing" : `${state.unresolvedBlocking.length} blocking left`;
+  lines.push(`### PR Truce \xB7 ${roundText} \xB7 ${statusLabel}`);
   lines.push("");
   lines.push(
     `${formatAttention(state)}  
@@ -8070,44 +8070,44 @@ function renderDashboard(state, config) {
   lines.push("");
   if (state.circuitBreaker.tripped) {
     lines.push("> [!WARNING]");
-    lines.push("> **Review Circuit Breaker Tripped \u2014 Stop typing, switch to sync!**");
+    lines.push("> **Review circuit breaker tripped \u2014 switch from async comments to sync.**");
     for (const reason of state.circuitBreaker.reasons) {
       lines.push(`> - ${reason}`);
     }
     lines.push(">");
-    lines.push("> **Next step (pick one):**");
-    lines.push("> 1. Jump on a **5-minute voice huddle**, align, and post `/sync-resolved <decision>` here.");
-    lines.push("> 2. **Take the wheel:** Reviewer pushes a direct commit to this PR branch instead of describing more tweaks.");
-    lines.push("> 3. Reply `/defer` on any non-essential thread to move it into a tracked follow-up issue.");
+    lines.push("> Next step (pick one):");
+    lines.push("> 1. Run a 5-minute call, align, and post `/sync-resolved <decision>` here.");
+    lines.push("> 2. Reviewer pushes a direct commit to this branch instead of requesting another round.");
+    lines.push("> 3. Reply `/defer` on non-essential threads to track them as follow-up issues.");
     if (config.circuit_breaker.escalate_to.length > 0) {
       const pings = config.circuit_breaker.escalate_to.map((h) => h.startsWith("@") ? h : `@${h}`).join(" ");
-      lines.push(`> 4. Escalation contact: ${pings}`);
+      lines.push(`> 4. Escalation: ${pings}`);
     }
     lines.push("");
   } else if (state.circuitBreaker.clearedBySync) {
     const noteSuffix = state.circuitBreaker.syncNote ? `: _${state.circuitBreaker.syncNote}_` : "";
-    lines.push(`> \u{1F54A}\uFE0F **Circuit breaker cleared via \`/sync-resolved\`**${noteSuffix}`);
+    lines.push(`> Circuit breaker cleared via \`/sync-resolved\`${noteSuffix}`);
     lines.push("");
   }
   if (state.lockedContractItems.length > 0) {
     const done = state.lockedContractItems.filter((t) => t.thread.isResolved).length;
     lines.push(
-      `### \u{1F512} Locked Review Contract (Round ${config.lock_contract_round}) \u2014 ${done}/${state.lockedContractItems.length} done`
+      `#### Round ${config.lock_contract_round} contract (${done}/${state.lockedContractItems.length})`
     );
     for (const item of state.lockedContractItems) {
       const box = item.thread.isResolved ? "[x]" : "[ ]";
-      const tag = item.label ? `**\`${item.label}\`** ` : "";
-      const pingPong = item.isPingPongThread ? ` _(\u{1F525} ${item.replyCount} replies)_` : "";
+      const tag = item.label ? `\`${item.label}\` ` : "";
+      const pingPong = item.isPingPongThread ? ` _(${item.replyCount} replies)_` : "";
       lines.push(`- ${box} ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}${pingPong}`);
     }
     lines.push("");
   }
   const laterBlocking = state.unresolvedBlocking.filter((t) => !t.isLockedContractItem);
   if (laterBlocking.length > 0) {
-    lines.push(`### \u{1F534} Blocking Items Added in Round 2+ (${laterBlocking.length})`);
+    lines.push(`#### Blocking added in Round 2+ (${laterBlocking.length})`);
     for (const item of laterBlocking) {
-      const tag = item.label ? `**\`${item.label}\`** ` : "";
-      const creep = item.isScopeCreep ? " \u26A0\uFE0F _possible scope creep \u2014 consider `/defer`_" : "";
+      const tag = item.label ? `\`${item.label}\` ` : "";
+      const creep = item.isScopeCreep ? " _(scope creep \u2014 consider `/defer`)_" : "";
       lines.push(
         `- [ ] ${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound})${creep}`
       );
@@ -8116,21 +8116,21 @@ function renderDashboard(state, config) {
   }
   const nonBlockingCreep = state.scopeCreepThreads.filter((t) => t.severity === "non_blocking");
   if (nonBlockingCreep.length > 0) {
-    lines.push(`### \u26A0\uFE0F New in Round 2+ (Non-Blocking Scope Creep \u2014 ${nonBlockingCreep.length})`);
+    lines.push(`#### New in Round 2+ \u2014 non-blocking scope creep (${nonBlockingCreep.length})`);
     for (const item of nonBlockingCreep) {
       lines.push(
-        `- ${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound}) \xB7 reply \`/defer\` to create a follow-up issue`
+        `- ${formatSummaryText(item)} \u2014 ${formatLocation(item)} (Round ${item.originRound}) \xB7 reply \`/defer\` to open a follow-up issue`
       );
     }
     lines.push("");
   }
   if (state.unresolvedNonBlocking.length > 0) {
     lines.push(
-      `<details><summary>\u26AA Non-Blocking / Nits (${state.unresolvedNonBlocking.length}) \u2014 does not block merge</summary>`
+      `<details><summary>Non-blocking / nits (${state.unresolvedNonBlocking.length}) \u2014 ignored by gate</summary>`
     );
     lines.push("");
     for (const item of state.unresolvedNonBlocking) {
-      const badge = item.isBotOrigin ? "\u{1F916} " : "";
+      const badge = item.isBotOrigin ? "`bot` " : "";
       const tag = item.label ? `\`${item.label}\` ` : "";
       lines.push(`- ${badge}${tag}${formatSummaryText(item)} \u2014 ${formatLocation(item)}`);
     }
@@ -8140,26 +8140,24 @@ function renderDashboard(state, config) {
   }
   if (state.aiSuppressedThreads.length > 0) {
     lines.push(
-      `_\u{1F916} AI Bot Policy capped **${state.aiSuppressedThreads.length}** new non-critical AI comment(s) after Round ${config.ai_bot_policy.max_rounds}._`
+      `_AI bot policy capped **${state.aiSuppressedThreads.length}** non-critical bot comment(s) after Round ${config.ai_bot_policy.max_rounds}._`
     );
     lines.push("");
   }
-  lines.push("<details><summary>\u26A1 Slash Commands</summary>");
+  lines.push("<details><summary>Commands</summary>");
   lines.push("");
   lines.push("| Command | Where | Effect |");
   lines.push("| :--- | :--- | :--- |");
-  lines.push("| `/defer [title]` | Review thread reply | Converts thread into a tracked follow-up Issue and resolves it |");
-  lines.push("| `/non-blocking` | Review thread reply | Downgrades thread to non-blocking (won't block gate) |");
+  lines.push("| `/defer [title]` | Review thread reply | Creates a follow-up issue and clears thread from gate |");
+  lines.push("| `/non-blocking` | Review thread reply | Downgrades thread to non-blocking |");
   lines.push("| `/blocking` | Review thread reply | Marks thread as mandatory blocking |");
-  lines.push("| `/sync-resolved [note]` | PR comment | Logs voice/huddle decision & clears circuit breaker |");
-  lines.push("| `/truce` | PR comment | Refreshes this convergence dashboard |");
+  lines.push("| `/sync-resolved [note]` | PR comment | Logs sync decision and clears circuit breaker |");
+  lines.push("| `/truce` | PR comment | Refreshes this status comment |");
   lines.push("");
   lines.push("</details>");
   if (config.dashboard.show_footer) {
     lines.push("");
-    lines.push(
-      '<sub>\u{1F6E1}\uFE0F Powered by <a href="https://github.com/LL333111/pr-truce">PR Truce</a> \xB7 End 12-round PR ping-pong</sub>'
-    );
+    lines.push('<sub>Generated by <a href="https://github.com/LL333111/pr-truce">pr-truce</a></sub>');
   }
   return lines.join("\n");
 }
@@ -8270,24 +8268,23 @@ function renderAuditTerminal(report, useColor = true) {
   const healthColor = report.pingPongRatePct >= 25 ? c.red : report.pingPongRatePct >= 10 ? c.yellow : c.green;
   const lines = [
     "",
-    `${c.bold}${c.cyan}\u{1F6E1}\uFE0F  PR TRUCE \u2014 Ping-Pong Audit Report${c.reset}`,
-    `${c.dim}Repository: ${report.repository}  \xB7  PRs analyzed: ${report.prsAnalyzed}  \xB7  Threshold: >${report.maxRoundsThreshold} rounds${c.reset}`,
+    `${c.bold}pr-truce audit${c.reset}  ${c.dim}${report.repository} \xB7 ${report.prsAnalyzed} PRs \xB7 threshold >${report.maxRoundsThreshold} rounds${c.reset}`,
     `${c.dim}${"\u2500".repeat(72)}${c.reset}`,
     "",
-    `${c.bold}Review Convergence Summary${c.reset}`,
-    `  Avg rounds / PR   : ${c.bold}${report.averageRounds}${c.reset}   (Median: ${report.medianRounds} \xB7 P90: ${report.p90Rounds} \xB7 Max: ${c.red}${report.maxRoundsObserved}${c.reset})`,
+    `${c.bold}Summary${c.reset}`,
+    `  Avg rounds / PR   : ${c.bold}${report.averageRounds}${c.reset}   (P50: ${report.medianRounds} \xB7 P90: ${report.p90Rounds} \xB7 Max: ${c.red}${report.maxRoundsObserved}${c.reset})`,
     `  Ping-pong PRs     : ${healthColor}${c.bold}${report.pingPongPrCount}/${report.prsAnalyzed} (${report.pingPongRatePct}%)${c.reset} exceeded ${report.maxRoundsThreshold} rounds`,
-    `  Avg PR lifetime   : ${c.bold}${report.averageDaysOpen} days${c.reset}   (Total review threads: ${report.totalThreads})`,
+    `  Avg PR lifetime   : ${c.bold}${report.averageDaysOpen} days${c.reset}   (${report.totalThreads} review threads)`,
     "",
-    `${c.bold}Why Reviews Keep Looping (Root-Cause Breakdown)${c.reset}`,
-    `  Round 2+ Scope Creep  ${c.yellow}${bar(report.scopeCreepPct)}${c.reset}  ${report.scopeCreepPct.toFixed(1).padStart(5)}%`,
-    `  Non-Blocking / Nits   ${c.cyan}${bar(report.nonBlockingPct)}${c.reset}  ${report.nonBlockingPct.toFixed(1).padStart(5)}%`,
-    `  4+ Reply Ping-Pong    ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
-    `  AI Bot Comments       ${c.dim}${bar(report.aiBotThreadPct)}${c.reset}  ${report.aiBotThreadPct.toFixed(1).padStart(5)}%`,
+    `${c.bold}Root-Cause Breakdown${c.reset}`,
+    `  Round 2+ scope creep  ${c.yellow}${bar(report.scopeCreepPct)}${c.reset}  ${report.scopeCreepPct.toFixed(1).padStart(5)}%`,
+    `  Non-blocking / nits   ${c.cyan}${bar(report.nonBlockingPct)}${c.reset}  ${report.nonBlockingPct.toFixed(1).padStart(5)}%`,
+    `  4+ reply threads      ${c.red}${bar(report.pingPongThreadPct)}${c.reset}  ${report.pingPongThreadPct.toFixed(1).padStart(5)}%`,
+    `  AI bot threads        ${c.dim}${bar(report.aiBotThreadPct)}${c.reset}  ${report.aiBotThreadPct.toFixed(1).padStart(5)}%`,
     ""
   ];
   if (report.worstOffenders.length > 0) {
-    lines.push(`${c.bold}\u{1F525} Worst Ping-Pong Offenders (Top ${report.worstOffenders.length})${c.reset}`);
+    lines.push(`${c.bold}Longest Review Loops (Top ${report.worstOffenders.length})${c.reset}`);
     for (const pr of report.worstOffenders) {
       const title = pr.title.length > 44 ? `${pr.title.slice(0, 43)}\u2026` : pr.title;
       const roundUnit = pr.rounds === 1 ? "round " : "rounds";
@@ -8300,32 +8297,32 @@ function renderAuditTerminal(report, useColor = true) {
     lines.push("");
   }
   lines.push(
-    `${c.dim}\u{1F4A1} Next step: Add .github/workflows/pr-truce.yml to cap reviews at ${report.maxRoundsThreshold} rounds and enable /defer.${c.reset}`
+    `${c.dim}Next: run \`npx pr-truce init\` to add PR Truce Gate (cap at ${report.maxRoundsThreshold} rounds) and /defer.${c.reset}`
   );
   lines.push("");
   return lines.join("\n");
 }
 function renderAuditMarkdown(report) {
   const lines = [
-    `# \u{1F6E1}\uFE0F PR Truce Audit \u2014 \`${report.repository}\``,
+    `# PR Truce Audit \u2014 \`${report.repository}\``,
     "",
-    `Analyzed **${report.prsAnalyzed}** PRs (ping-pong threshold: **>${report.maxRoundsThreshold} rounds**).`,
+    `Analyzed **${report.prsAnalyzed}** PRs (threshold: **>${report.maxRoundsThreshold} rounds**).`,
     "",
     "## Summary",
     "",
     "| Metric | Value |",
     "| :--- | :--- |",
-    `| Average review rounds | **${report.averageRounds}** (Median ${report.medianRounds} \xB7 P90 ${report.p90Rounds} \xB7 Max **${report.maxRoundsObserved}**) |`,
-    `| Ping-pong PRs (>${report.maxRoundsThreshold} rounds) | **${report.pingPongPrCount} / ${report.prsAnalyzed} (${report.pingPongRatePct}%)** |`,
+    `| Average review rounds | **${report.averageRounds}** (P50 ${report.medianRounds} \xB7 P90 ${report.p90Rounds} \xB7 Max **${report.maxRoundsObserved}**) |`,
+    `| PRs exceeding ${report.maxRoundsThreshold} rounds | **${report.pingPongPrCount} / ${report.prsAnalyzed} (${report.pingPongRatePct}%)** |`,
     `| Average time open | **${report.averageDaysOpen} days** |`,
-    `| Round 2+ Scope Creep threads | **${report.scopeCreepPct}%** |`,
-    `| Non-blocking / Nit threads | **${report.nonBlockingPct}%** |`,
+    `| Round 2+ scope creep threads | **${report.scopeCreepPct}%** |`,
+    `| Non-blocking / nit threads | **${report.nonBlockingPct}%** |`,
     `| 4+ reply ping-pong threads | **${report.pingPongThreadPct}%** |`,
-    `| AI Bot review threads | **${report.aiBotThreadPct}%** |`,
+    `| AI bot review threads | **${report.aiBotThreadPct}%** |`,
     ""
   ];
   if (report.worstOffenders.length > 0) {
-    lines.push("## \u{1F525} Worst Ping-Pong PRs");
+    lines.push("## Longest Review Loops");
     lines.push("");
     lines.push("| PR | Rounds | Days Open | Comments | Scope Creep Threads |");
     lines.push("| :--- | :---: | :---: | :---: | :---: |");
@@ -8336,9 +8333,7 @@ function renderAuditMarkdown(report) {
     }
     lines.push("");
   }
-  lines.push(
-    "_Generated by [pr-truce](https://github.com/LL333111/pr-truce) \u2014 End 12-round PR ping-pong._"
-  );
+  lines.push("_Generated by [pr-truce](https://github.com/LL333111/pr-truce)_");
   return lines.join("\n");
 }
 function escapeXml(text) {
@@ -8351,143 +8346,122 @@ function renderAuditSvg(report, options = {}) {
   const isLight = options.theme === "light";
   const palette = isLight ? {
     bg: "#ffffff",
-    cardBg: "#f6f8fa",
-    border: "#d0d7de",
-    text: "#1f2328",
-    muted: "#656d76",
-    track: "#eaeef2",
-    accent: "#0969da",
-    red: "#cf222e",
-    redBg: "#ffebe9",
-    amber: "#9a6700",
-    amberBg: "#fff8c5",
-    green: "#1a7f37",
-    greenBg: "#dafbe1",
-    cyan: "#0550ae",
-    purple: "#8250df",
-    pillBg: "#eaeef2"
+    cardBg: "#fafafa",
+    border: "#e4e4e7",
+    text: "#18181b",
+    muted: "#71717a",
+    track: "#f4f4f5",
+    barPrimary: "#18181b",
+    barMuted: "#71717a",
+    red: "#dc2626",
+    redBg: "#fef2f2",
+    amber: "#b45309",
+    amberBg: "#fffbeb",
+    green: "#15803d",
+    greenBg: "#f0fdf4"
   } : {
-    bg: "#0d1117",
-    cardBg: "#161b22",
-    border: "#30363d",
-    text: "#e6edf3",
-    muted: "#8b949e",
-    track: "#21262d",
-    accent: "#58a6ff",
-    red: "#f85149",
-    redBg: "#3d1a1d",
-    amber: "#d29922",
-    amberBg: "#342811",
-    green: "#3fb950",
-    greenBg: "#122f1d",
-    cyan: "#39c5cf",
-    purple: "#a371f7",
-    pillBg: "#21262d"
+    bg: "#0a0a0b",
+    cardBg: "#111113",
+    border: "#27272a",
+    text: "#f4f4f5",
+    muted: "#a1a1aa",
+    track: "#18181b",
+    barPrimary: "#e4e4e7",
+    barMuted: "#71717a",
+    red: "#f87171",
+    redBg: "#2a1215",
+    amber: "#fbbf24",
+    amberBg: "#261c0b",
+    green: "#22c55e",
+    greenBg: "#0d2617"
   };
   const offenders = report.worstOffenders.slice(0, 4);
-  const offendersHeight = offenders.length > 0 ? 52 + offenders.length * 34 : 0;
+  const offendersHeight = offenders.length > 0 ? 48 + offenders.length * 32 : 0;
   const width = 840;
-  const height = 352 + offendersHeight;
+  const height = 338 + offendersHeight;
   const rateColor = report.pingPongRatePct >= 25 ? palette.red : report.pingPongRatePct >= 10 ? palette.amber : palette.green;
   const rateBg = report.pingPongRatePct >= 25 ? palette.redBg : report.pingPongRatePct >= 10 ? palette.amberBg : palette.greenBg;
-  const healthLabel = report.pingPongRatePct >= 25 ? "HIGH PING-PONG" : report.pingPongRatePct >= 10 ? "MODERATE LOOPING" : "HEALTHY CONVERGENCE";
+  const healthLabel = report.pingPongRatePct >= 25 ? "high ping-pong" : report.pingPongRatePct >= 10 ? "moderate looping" : "healthy";
   const breakdownRows = [
-    { label: "Round 2+ Scope Creep", pct: report.scopeCreepPct, color: palette.amber },
-    { label: "Non-Blocking / Nits", pct: report.nonBlockingPct, color: palette.cyan },
-    { label: "4+ Reply Ping-Pong", pct: report.pingPongThreadPct, color: palette.red },
-    { label: "AI Bot Comments", pct: report.aiBotThreadPct, color: palette.purple }
+    { label: "Round 2+ scope creep", pct: report.scopeCreepPct, color: palette.amber },
+    { label: "Non-blocking / nits", pct: report.nonBlockingPct, color: palette.barPrimary },
+    { label: "4+ reply threads", pct: report.pingPongThreadPct, color: palette.red },
+    { label: "AI bot threads", pct: report.aiBotThreadPct, color: palette.barMuted }
   ];
-  const barMaxWidth = 420;
+  const barMaxWidth = 430;
   const breakdownSvg = breakdownRows.map((row, idx) => {
-    const y = 224 + idx * 28;
-    const fillW = Math.max(row.pct > 0 ? 4 : 0, Math.round(Math.min(100, row.pct) / 100 * barMaxWidth));
+    const y = 212 + idx * 26;
+    const fillW = Math.max(row.pct > 0 ? 3 : 0, Math.round(Math.min(100, row.pct) / 100 * barMaxWidth));
     return `
-    <text x="44" y="${y + 12}" fill="${palette.text}" font-size="13" font-weight="500">${escapeXml(row.label)}</text>
-    <rect x="228" y="${y}" width="${barMaxWidth}" height="14" rx="7" fill="${palette.track}" />
-    <rect x="228" y="${y}" width="${fillW}" height="14" rx="7" fill="${row.color}" />
-    <text x="796" y="${y + 12}" text-anchor="end" fill="${palette.muted}" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${row.pct.toFixed(1)}%</text>`;
+    <text x="44" y="${y + 11}" fill="${palette.text}" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(row.label)}</text>
+    <rect x="228" y="${y + 2}" width="${barMaxWidth}" height="10" rx="2" fill="${palette.track}" />
+    <rect x="228" y="${y + 2}" width="${fillW}" height="10" rx="2" fill="${row.color}" />
+    <text x="796" y="${y + 11}" text-anchor="end" fill="${palette.muted}" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${row.pct.toFixed(1)}%</text>`;
   }).join("");
   const offendersSvg = offenders.length > 0 ? `
-  <text x="32" y="366" fill="${palette.text}" font-size="14" font-weight="600">Worst Ping-Pong PRs</text>
-  <rect x="32" y="378" width="776" height="${offenders.length * 34 + 14}" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
+  <text x="32" y="350" fill="${palette.muted}" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">LONGEST REVIEW LOOPS</text>
+  <rect x="32" y="360" width="776" height="${offenders.length * 32 + 12}" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
   ${offenders.map((pr, idx) => {
-    const y = 404 + idx * 34;
+    const y = 384 + idx * 32;
     const isOver = pr.rounds > report.maxRoundsThreshold;
-    const badgeBg = isOver ? palette.redBg : palette.greenBg;
-    const badgeFg = isOver ? palette.red : palette.green;
+    const roundFg = isOver ? palette.red : palette.green;
     const roundText = `${pr.rounds} ${pr.rounds === 1 ? "round" : "rounds"}`;
     const meta = `${pr.daysOpen}d \xB7 ${pr.totalComments} comments`;
     return `
-  <text x="48" y="${y}" fill="${palette.accent}" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#${pr.number}</text>
-  <rect x="108" y="${y - 14}" width="84" height="20" rx="10" fill="${badgeBg}" />
-  <text x="150" y="${y}" text-anchor="middle" fill="${badgeFg}" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(roundText)}</text>
-  <text x="208" y="${y}" fill="${palette.text}" font-size="13">${escapeXml(truncateText(pr.title, 48))}</text>
+  <text x="48" y="${y}" fill="${palette.muted}" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">#${pr.number}</text>
+  <text x="112" y="${y}" fill="${roundFg}" font-size="12.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(roundText)}</text>
+  <text x="206" y="${y}" fill="${palette.text}" font-size="12.5">${escapeXml(truncateText(pr.title, 48))}</text>
   <text x="792" y="${y}" text-anchor="end" fill="${palette.muted}" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(meta)}</text>`;
   }).join("")}` : "";
-  const footerY = height - 18;
+  const footerY = height - 16;
   const repoLabel = escapeXml(truncateText(report.repository, 42));
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="PR Truce Audit Report for ${repoLabel}">
-  <defs>
-    <linearGradient id="truce-accent" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="50%" stop-color="#6366f1" />
-      <stop offset="100%" stop-color="#3fb950" />
-    </linearGradient>
-    <clipPath id="card-clip">
-      <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="14" />
-    </clipPath>
-  </defs>
-
-  <g clip-path="url(#card-clip)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-    <rect width="${width}" height="${height}" fill="${palette.bg}" />
-    <rect x="0" y="0" width="${width}" height="4" fill="url(#truce-accent)" />
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="pr-truce audit report for ${repoLabel}">
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="8" fill="${palette.bg}" stroke="${palette.border}" />
 
     <!-- Header -->
-    <g transform="translate(32, 26)">
-      <path d="M14 2 L25 6.5 V15 C25 22 20 27.5 14 30 C8 27.5 3 22 3 15 V6.5 Z" fill="url(#truce-accent)" opacity="0.2" stroke="${palette.accent}" stroke-width="1.8" />
-      <path d="M9.5 16 L12.8 19.2 L19 12.5" fill="none" stroke="${palette.green}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
-      <text x="36" y="16" fill="${palette.text}" font-size="18" font-weight="700">PR TRUCE</text>
-      <text x="134" y="16" fill="${palette.muted}" font-size="14">\xB7 Ping-Pong Audit Report</text>
-      <text x="36" y="35" fill="${palette.muted}" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${repoLabel}  \xB7  ${report.prsAnalyzed} PRs analyzed  \xB7  threshold &gt;${report.maxRoundsThreshold} rounds</text>
-    </g>
+    <text x="32" y="38" fill="${palette.text}" font-size="17" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">pr-truce audit</text>
+    <text x="184" y="38" fill="${palette.muted}" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${repoLabel}</text>
+    <text x="32" y="57" fill="${palette.muted}" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.prsAnalyzed} PRs analyzed \xB7 threshold &gt;${report.maxRoundsThreshold} rounds</text>
 
-    <!-- Health status pill -->
-    <rect x="646" y="30" width="162" height="26" rx="13" fill="${rateBg}" />
-    <text x="727" y="47" text-anchor="middle" fill="${rateColor}" font-size="11" font-weight="700" letter-spacing="0.5">${healthLabel}</text>
+    <!-- Status tag -->
+    <rect x="668" y="24" width="140" height="24" rx="4" fill="${rateBg}" stroke="${palette.border}" />
+    <text x="738" y="40" text-anchor="middle" fill="${rateColor}" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${healthLabel}</text>
 
-    <!-- 4 KPI Cards -->
+    <line x1="32" y1="72" x2="808" y2="72" stroke="${palette.border}" />
+
+    <!-- 4 KPI boxes -->
     <g transform="translate(32, 86)">
-      <rect x="0" y="0" width="184" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
-      <text x="16" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">AVG ROUNDS / PR</text>
-      <text x="16" y="55" fill="${palette.text}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.averageRounds}</text>
-      <text x="16" y="73" fill="${palette.muted}" font-size="11">P50: ${report.medianRounds} \xB7 P90: ${report.p90Rounds} \xB7 Max: ${report.maxRoundsObserved}</text>
+      <rect x="0" y="0" width="184" height="78" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="14" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">AVG ROUNDS</text>
+      <text x="14" y="50" fill="${palette.text}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.averageRounds}</text>
+      <text x="14" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">p50:${report.medianRounds} p90:${report.p90Rounds} max:${report.maxRoundsObserved}</text>
 
-      <rect x="197" y="0" width="184" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
-      <text x="213" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">PING-PONG PRS</text>
-      <text x="213" y="55" fill="${rateColor}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.pingPongRatePct}%</text>
-      <text x="213" y="73" fill="${palette.muted}" font-size="11">${report.pingPongPrCount} of ${report.prsAnalyzed} exceeded ${report.maxRoundsThreshold} rounds</text>
+      <rect x="197" y="0" width="184" height="78" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="211" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">OVER ${report.maxRoundsThreshold} ROUNDS</text>
+      <text x="211" y="50" fill="${rateColor}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.pingPongRatePct}%</text>
+      <text x="211" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.pingPongPrCount} of ${report.prsAnalyzed} PRs</text>
 
-      <rect x="394" y="0" width="184" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
-      <text x="410" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">AVG TIME OPEN</text>
-      <text x="410" y="55" fill="${palette.text}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.averageDaysOpen}d</text>
-      <text x="410" y="73" fill="${palette.muted}" font-size="11">${report.totalThreads} total review threads</text>
+      <rect x="394" y="0" width="184" height="78" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="408" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">AVG TIME OPEN</text>
+      <text x="408" y="50" fill="${palette.text}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.averageDaysOpen}d</text>
+      <text x="408" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.totalThreads} review threads</text>
 
-      <rect x="591" y="0" width="185" height="86" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />
-      <text x="607" y="24" fill="${palette.muted}" font-size="11.5" font-weight="600">SCOPE CREEP</text>
-      <text x="607" y="55" fill="${palette.amber}" font-size="26" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.scopeCreepPct}%</text>
-      <text x="607" y="73" fill="${palette.muted}" font-size="11">Threads added in Round 2+</text>
+      <rect x="591" y="0" width="185" height="78" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />
+      <text x="605" y="22" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SCOPE CREEP</text>
+      <text x="605" y="50" fill="${palette.amber}" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${report.scopeCreepPct}%</text>
+      <text x="605" y="67" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">opened in Round 2+</text>
     </g>
 
     <!-- Root-Cause Breakdown -->
-    <text x="32" y="200" fill="${palette.text}" font-size="14" font-weight="600">Why Reviews Keep Looping (Root-Cause Breakdown)</text>
-    <rect x="32" y="210" width="776" height="132" rx="10" fill="${palette.cardBg}" stroke="${palette.border}" />${breakdownSvg}
+    <text x="32" y="190" fill="${palette.muted}" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ROOT-CAUSE BREAKDOWN</text>
+    <rect x="32" y="200" width="776" height="122" rx="6" fill="${palette.cardBg}" stroke="${palette.border}" />${breakdownSvg}
     ${offendersSvg}
 
     <!-- Footer -->
-    <text x="32" y="${footerY}" fill="${palette.muted}" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Run on your repo: npx pr-truce audit ${repoLabel} --format svg</text>
-    <text x="808" y="${footerY}" text-anchor="end" fill="${palette.accent}" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">github.com/LL333111/pr-truce</text>
+    <text x="32" y="${footerY}" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">$ npx pr-truce audit ${repoLabel} --format svg</text>
+    <text x="808" y="${footerY}" text-anchor="end" fill="${palette.muted}" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">github.com/LL333111/pr-truce</text>
   </g>
-  <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="14" fill="none" stroke="${palette.border}" />
 </svg>`;
 }
 

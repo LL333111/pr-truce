@@ -26,11 +26,11 @@ describe("audit & distill & config", () => {
     expect(report.aiBotThreadPct).toBeGreaterThan(0);
 
     const terminal = renderAuditTerminal(report, false);
-    expect(terminal).toContain("PR TRUCE — Ping-Pong Audit Report");
+    expect(terminal).toContain("pr-truce audit");
     expect(terminal).toContain("#412");
 
     const markdown = renderAuditMarkdown(report);
-    expect(markdown).toContain("## 🔥 Worst Ping-Pong PRs");
+    expect(markdown).toContain("## Longest Review Loops");
     expect(markdown).toContain("#412");
   });
 
@@ -74,13 +74,13 @@ circuit_breaker:
     const darkSvg = renderAuditSvg(report, { theme: "dark" });
     expect(darkSvg).toContain("<svg");
     expect(darkSvg).toContain("</svg>");
-    expect(darkSvg).toContain("#0d1117");
+    expect(darkSvg).toContain("#0a0a0b");
     expect(darkSvg).toContain("&lt;script&gt; &amp; &quot;quotes&quot;");
     expect(darkSvg).not.toContain("<script>");
 
     const lightSvg = renderAuditSvg(report, { theme: "light" });
     expect(lightSvg).toContain("#ffffff");
-    expect(lightSvg).toContain("PR TRUCE");
+    expect(lightSvg).toContain("pr-truce audit");
   });
 
   it("renders distill rules for claude-md and cursor-rules targets", () => {
