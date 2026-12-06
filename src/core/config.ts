@@ -1,5 +1,10 @@
 import { parse as parseYaml } from "yaml";
-import { mergeConfig, type DeepPartial } from "./defaults.js";
+import {
+  compileClassificationPattern,
+  MAX_CLASSIFICATION_PATTERN_LENGTH,
+  mergeConfig,
+  type DeepPartial,
+} from "./defaults.js";
 
 export { DEFAULT_CONFIG, mergeConfig, type DeepPartial } from "./defaults.js";
 
@@ -13,6 +18,8 @@ const SCHEMA_SPEC: Record<string, Record<string, "boolean" | "number" | "string"
     unlabeled_mode: "string",
     blocking_prefixes: "string[]",
     non_blocking_prefixes: "string[]",
+    blocking_patterns: "string[]",
+    non_blocking_patterns: "string[]",
   },
   ai_bot_policy: {
     enabled: "boolean",
@@ -81,6 +88,16 @@ function checkValue(path: string, value: unknown, expected: "boolean" | "number"
   const allowed = ENUM_VALUES[path];
   if (allowed && !allowed.includes(String(value))) {
     errors.push(`Config key '${path}' expects ${allowed.join(" | ")}, got '${String(value)}'.`);
+    return;
+  }
+  if (path === "classification.blocking_patterns" || path === "classification.non_blocking_patterns") {
+    for (const pattern of value as string[]) {
+      if (pattern.length > MAX_CLASSIFICATION_PATTERN_LENGTH) {
+        errors.push(`Config key '${path}' has a pattern longer than ${MAX_CLASSIFICATION_PATTERN_LENGTH} characters.`);
+      } else if (!compileClassificationPattern(pattern)) {
+        errors.push(`Config key '${path}' has an invalid regular expression: ${JSON.stringify(pattern)}.`);
+      }
+    }
     return;
   }
   const min = NUMBER_MINIMUMS[path];

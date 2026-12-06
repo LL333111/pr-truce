@@ -218,6 +218,8 @@ classification:
   unlabeled_mode: triage  # triage | review_state | blocking | non_blocking
   blocking_prefixes: [blocking, blocker, issue, bug, security, important, critical, must, p0, p1]
   non_blocking_prefixes: [nit, nitpick, suggestion, thought, praise, question, chore, optional, fyi, minor, p2, p3]
+  blocking_patterns: ['^\s*🚨', '\bdo not merge\b']        # your team's own markers (regex)
+  non_blocking_patterns: ['^\s*💅', '\btake it or leave it\b']
 
 ai_bot_policy:
   enabled: true

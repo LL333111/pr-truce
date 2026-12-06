@@ -7365,6 +7365,22 @@ var require_dist = __commonJS({
 var import_yaml = __toESM(require_dist(), 1);
 
 // src/core/defaults.ts
+var MAX_CLASSIFICATION_PATTERN_LENGTH = 200;
+var compiledPatternCache = /* @__PURE__ */ new Map();
+function compileClassificationPattern(pattern) {
+  const cached = compiledPatternCache.get(pattern);
+  if (cached !== void 0) return cached;
+  let re = null;
+  if (pattern.length > 0 && pattern.length <= MAX_CLASSIFICATION_PATTERN_LENGTH) {
+    try {
+      re = new RegExp(pattern, "i");
+    } catch {
+      re = null;
+    }
+  }
+  compiledPatternCache.set(pattern, re);
+  return re;
+}
 var DEFAULT_CONFIG = {
   mode: "summary",
   max_rounds: 3,
@@ -7398,7 +7414,9 @@ var DEFAULT_CONFIG = {
       "minor",
       "p2",
       "p3"
-    ]
+    ],
+    blocking_patterns: [],
+    non_blocking_patterns: []
   },
   ai_bot_policy: {
     enabled: true,
@@ -7480,7 +7498,15 @@ function mergeConfig(partial) {
       non_blocking_prefixes: asStringArray(
         input.classification?.non_blocking_prefixes,
         DEFAULT_CONFIG.classification.non_blocking_prefixes
-      )
+      ),
+      blocking_patterns: asStringArray(
+        input.classification?.blocking_patterns,
+        DEFAULT_CONFIG.classification.blocking_patterns
+      ).filter((p) => compileClassificationPattern(p) !== null),
+      non_blocking_patterns: asStringArray(
+        input.classification?.non_blocking_patterns,
+        DEFAULT_CONFIG.classification.non_blocking_patterns
+      ).filter((p) => compileClassificationPattern(p) !== null)
     },
     ai_bot_policy: {
       enabled: asBoolean(input.ai_bot_policy?.enabled, DEFAULT_CONFIG.ai_bot_policy.enabled),
@@ -7537,7 +7563,9 @@ var SCHEMA_SPEC = {
   classification: {
     unlabeled_mode: "string",
     blocking_prefixes: "string[]",
-    non_blocking_prefixes: "string[]"
+    non_blocking_prefixes: "string[]",
+    blocking_patterns: "string[]",
+    non_blocking_patterns: "string[]"
   },
   ai_bot_policy: {
     enabled: "boolean",
@@ -7600,6 +7628,16 @@ function checkValue(path, value, expected, errors) {
   const allowed = ENUM_VALUES[path];
   if (allowed && !allowed.includes(String(value))) {
     errors.push(`Config key '${path}' expects ${allowed.join(" | ")}, got '${String(value)}'.`);
+    return;
+  }
+  if (path === "classification.blocking_patterns" || path === "classification.non_blocking_patterns") {
+    for (const pattern of value) {
+      if (pattern.length > MAX_CLASSIFICATION_PATTERN_LENGTH) {
+        errors.push(`Config key '${path}' has a pattern longer than ${MAX_CLASSIFICATION_PATTERN_LENGTH} characters.`);
+      } else if (!compileClassificationPattern(pattern)) {
+        errors.push(`Config key '${path}' has an invalid regular expression: ${JSON.stringify(pattern)}.`);
+      }
+    }
     return;
   }
   const min = NUMBER_MINIMUMS[path];
@@ -8273,6 +8311,21 @@ function inspectThreadDeferState(thread, prAuthor, config, options = {}) {
     customTitle: state.pendingDefer.customTitle
   };
 }
+var CUSTOM_PATTERN_LINES = 5;
+function matchCustomPatterns(body, config) {
+  const { blocking_patterns, non_blocking_patterns } = config.classification;
+  if (blocking_patterns.length === 0 && non_blocking_patterns.length === 0) return null;
+  const lines = stripNonSignalSections(body).split(/\r?\n/).filter((l) => l.trim().length > 0).slice(0, CUSTOM_PATTERN_LINES);
+  const find = (patterns) => patterns.find((p) => {
+    const re = compileClassificationPattern(p);
+    return re !== null && lines.some((line) => re.test(line));
+  });
+  const blocking = find(blocking_patterns);
+  if (blocking !== void 0) return { severity: "blocking", pattern: blocking };
+  const nonBlocking = find(non_blocking_patterns);
+  if (nonBlocking !== void 0) return { severity: "non_blocking", pattern: nonBlocking };
+  return null;
+}
 function classifyThread(thread, originRound, config, prAuthor, options = {}) {
   const root = thread.comments[0];
   if (!root) {
@@ -8302,6 +8355,19 @@ function classifyThread(thread, originRound, config, prAuthor, options = {}) {
       deferredIssueNumber,
       deferredIssueUrl,
       deferPending: false,
+      suppressedByAiCap: false,
+      summary
+    };
+  }
+  const customMatch = matchCustomPatterns(root.body, config);
+  if (customMatch) {
+    return {
+      severity: customMatch.severity,
+      label: customMatch.severity === "blocking" ? "blocking" : "non-blocking",
+      reason: `Team pattern /${customMatch.pattern}/`,
+      isBotOrigin,
+      isDeferred: false,
+      deferPending: deferPending || void 0,
       suppressedByAiCap: false,
       summary
     };
@@ -9954,6 +10020,9 @@ classification:
     - minor
     - p2
     - p3
+  # Your team's own markers (regex, case-insensitive), checked before the prefixes above
+  blocking_patterns: []        # e.g. ['^\\s*\u{1F6A8}', '\\bdo not merge\\b']
+  non_blocking_patterns: []    # e.g. ['^\\s*\u{1F485}', '\\btake it or leave it\\b']
 
 ai_bot_policy:
   enabled: true

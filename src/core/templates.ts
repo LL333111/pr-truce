@@ -98,6 +98,9 @@ classification:
     - minor
     - p2
     - p3
+  # Your team's own markers (regex, case-insensitive), checked before the prefixes above
+  blocking_patterns: []        # e.g. ['^\\s*🚨', '\\bdo not merge\\b']
+  non_blocking_patterns: []    # e.g. ['^\\s*💅', '\\btake it or leave it\\b']
 
 ai_bot_policy:
   enabled: true

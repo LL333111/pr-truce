@@ -5,6 +5,7 @@ import {
   normalizeBotLogin,
   stripNonSignalSections,
 } from "./ai-adapters.js";
+import { compileClassificationPattern } from "./defaults.js";
 
 export { normalizeBotLogin } from "./ai-adapters.js";
 
@@ -464,6 +465,31 @@ export function inspectThreadDeferState(
   };
 }
 
+/** Only the first lines are tested: team markers sit at the top, and it bounds regex work. */
+const CUSTOM_PATTERN_LINES = 5;
+
+function matchCustomPatterns(
+  body: string,
+  config: TruceConfig,
+): { severity: "blocking" | "non_blocking"; pattern: string } | null {
+  const { blocking_patterns, non_blocking_patterns } = config.classification;
+  if (blocking_patterns.length === 0 && non_blocking_patterns.length === 0) return null;
+  const lines = stripNonSignalSections(body)
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0)
+    .slice(0, CUSTOM_PATTERN_LINES);
+  const find = (patterns: string[]) =>
+    patterns.find((p) => {
+      const re = compileClassificationPattern(p);
+      return re !== null && lines.some((line) => re.test(line));
+    });
+  const blocking = find(blocking_patterns);
+  if (blocking !== undefined) return { severity: "blocking", pattern: blocking };
+  const nonBlocking = find(non_blocking_patterns);
+  if (nonBlocking !== undefined) return { severity: "non_blocking", pattern: nonBlocking };
+  return null;
+}
+
 export function classifyThread(
   thread: ReviewThread,
   originRound: number,
@@ -505,6 +531,21 @@ export function classifyThread(
       deferredIssueNumber,
       deferredIssueUrl,
       deferPending: false,
+      suppressedByAiCap: false,
+      summary,
+    };
+  }
+
+  // 2. Team-defined patterns, tested line by line on the first lines of the comment
+  const customMatch = matchCustomPatterns(root.body, config);
+  if (customMatch) {
+    return {
+      severity: customMatch.severity,
+      label: customMatch.severity === "blocking" ? "blocking" : "non-blocking",
+      reason: `Team pattern /${customMatch.pattern}/`,
+      isBotOrigin,
+      isDeferred: false,
+      deferPending: deferPending || undefined,
       suppressedByAiCap: false,
       summary,
     };

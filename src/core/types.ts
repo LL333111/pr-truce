@@ -98,6 +98,10 @@ export interface ClassificationConfig {
   unlabeled_mode: "triage" | "review_state" | "blocking" | "non_blocking";
   blocking_prefixes: string[];
   non_blocking_prefixes: string[];
+  /** Team regexes (case-insensitive, tested per line on the first lines of a comment) that mark it Must fix. */
+  blocking_patterns: string[];
+  /** Team regexes that mark a comment non-blocking. */
+  non_blocking_patterns: string[];
 }
 
 export interface AiBotPolicyConfig {

@@ -1,5 +1,26 @@
 import type { ActionMode, DeferConfig, TruceConfig } from "./types.js";
 
+/** Longest accepted custom classification pattern (keeps team regexes cheap to run). */
+export const MAX_CLASSIFICATION_PATTERN_LENGTH = 200;
+
+const compiledPatternCache = new Map<string, RegExp | null>();
+
+/** Compiles a custom classification pattern case-insensitively; null when invalid or too long. */
+export function compileClassificationPattern(pattern: string): RegExp | null {
+  const cached = compiledPatternCache.get(pattern);
+  if (cached !== undefined) return cached;
+  let re: RegExp | null = null;
+  if (pattern.length > 0 && pattern.length <= MAX_CLASSIFICATION_PATTERN_LENGTH) {
+    try {
+      re = new RegExp(pattern, "i");
+    } catch {
+      re = null;
+    }
+  }
+  compiledPatternCache.set(pattern, re);
+  return re;
+}
+
 export const DEFAULT_CONFIG: TruceConfig = {
   mode: "summary",
   max_rounds: 3,
@@ -34,6 +55,8 @@ export const DEFAULT_CONFIG: TruceConfig = {
       "p2",
       "p3",
     ],
+    blocking_patterns: [],
+    non_blocking_patterns: [],
   },
   ai_bot_policy: {
     enabled: true,
@@ -144,6 +167,14 @@ export function mergeConfig(partial?: DeepPartial<TruceConfig> | null): TruceCon
         input.classification?.non_blocking_prefixes,
         DEFAULT_CONFIG.classification.non_blocking_prefixes,
       ),
+      blocking_patterns: asStringArray(
+        input.classification?.blocking_patterns,
+        DEFAULT_CONFIG.classification.blocking_patterns,
+      ).filter((p) => compileClassificationPattern(p) !== null),
+      non_blocking_patterns: asStringArray(
+        input.classification?.non_blocking_patterns,
+        DEFAULT_CONFIG.classification.non_blocking_patterns,
+      ).filter((p) => compileClassificationPattern(p) !== null),
     },
     ai_bot_policy: {
       enabled: asBoolean(input.ai_bot_policy?.enabled, DEFAULT_CONFIG.ai_bot_policy.enabled),
