@@ -142,9 +142,9 @@ npx pr-truce distill owner/repo --target cursor-rules --out .cursor/rules/pr-tru
 
 - 100% 运行在 GitHub Actions Runner 或本地终端，源码与评论不会传给任何外部服务器。
 - 无后端、无遥测、不强制依赖外部 LLM Key。
-- **基分支配置与指令鉴权**：Action 通过 GitHub API 从 PR 的 **base 分支**读取 `.github/pr-truce.yml`（PR 自身修改配置不会放宽当前门禁）。`/defer`、`/blocking`、`/non-blocking`、`/sync-resolved` 均校验评论者权限，且 `/defer` 必须由 Bot 回帖确认建单回执才生效。由于 GitHub 原生允许 PR 作者手动 Resolve 对话，`PR Truce Gate` 属于团队协作收敛信号而非安全边界——分支保护请继续配合开启 **"Require approvals（至少一人批准）"**。
+- **基分支配置与指令鉴权**：Action 通过 GitHub API 从 PR 的 **base 分支**读取 `.github/pr-truce.yml`（PR 自身修改配置不会放宽当前门禁）。配置值写错（类型不对、`mode` 取值未知、数字超出范围）会直接让 job 失败，不会悄悄换成默认值；未知的配置项只打 warning。`/defer`、`/blocking`、`/non-blocking`、`/sync-resolved` 均校验评论者权限，且 `/defer` 必须由 Bot 回帖确认建单回执才生效。由于 GitHub 原生允许 PR 作者手动 Resolve 对话，`PR Truce Gate` 属于团队协作收敛信号而非安全边界——分支保护请继续配合开启 **"Require approvals（至少一人批准）"**。
 - **最小权限与 Fork PR 说明**：默认 `mode: summary` 仅需 `contents: read` 与 `pull-requests: write`；按需开启 `/defer` 时加 `issues: write`，开启 `mode: gate` 时加 `checks: write`。注意 GitHub 对来自公开 Fork 的 `pull_request` 事件仅授予只读 `GITHUB_TOKEN`，`pr-truce` 会降级告警而不崩溃；完整评论、门禁写入与 `/defer` 建单适用于同仓库分支 PR。
-- **关于自动折叠线程**：GitHub 默认 `GITHUB_TOKEN` 不允许调用 GraphQL `resolveReviewThread`。默认情况下 `/defer` 仍会创建 Issue、回帖并让门禁变绿；仅当需要自动折叠线程时才需传入细粒度 PAT 或 GitHub App Token。
+- **关于自动折叠线程**：GitHub 默认 `GITHUB_TOKEN` 不允许调用 GraphQL `resolveReviewThread`。默认情况下 `/defer` 仍会创建 Issue、回帖并让门禁变绿；仅当需要自动折叠线程时才需传入细粒度 PAT 或 GitHub App Token。使用 GitHub App Token 时，还需把 `bot-login` 输入设为该 App 的 bot 账号（如 `my-app[bot]`），PR Truce 才能认出自己发的 `/defer` 回执。
 
 ## 取舍与边界
 

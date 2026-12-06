@@ -21,6 +21,9 @@ inputs:
   max-rounds:
     description: "Override max review rounds before tripping the circuit breaker."
     required: false
+  bot-login:
+    description: "Login PR Truce posts as when github-token is a GitHub App token (e.g. 'my-app[bot]'). Needed so it recognizes its own /defer receipts; not needed for GITHUB_TOKEN or a PAT."
+    required: false
   dry-run:
     description: "If 'true', compute and log the convergence dashboard without mutating GitHub."
     required: false

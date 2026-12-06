@@ -42,7 +42,7 @@ async function loadTrustedConfig(
     const raw = await client.fetchFileContent(owner, repo, configPath, baseRef);
     if (raw !== null) {
       try {
-        config = parseConfigYaml(raw);
+        config = parseConfigYaml(raw, undefined, { strict: true });
       } catch (err) {
         throw new Error(
           `Failed to parse ${configPath} on base ref '${baseRef}': ${err instanceof Error ? err.message : String(err)}`,
@@ -60,15 +60,21 @@ async function loadTrustedConfig(
     console.log("[pr-truce] PR baseRef unavailable; using built-in config defaults.");
   }
 
-  if (modeOverride === "summary" || modeOverride === "gate") {
-    config = { ...config, mode: modeOverride };
+  // Workflow inputs fail closed too: a typo must not silently fall back to summary mode / defaults.
+  const mode = modeOverride?.trim();
+  if (mode) {
+    if (mode !== "summary" && mode !== "gate") {
+      throw new Error(`Invalid action input 'mode': expected summary | gate, got '${mode}'.`);
+    }
+    config = { ...config, mode };
   }
 
-  if (maxRoundsOverride) {
-    const parsed = Number.parseInt(maxRoundsOverride, 10);
-    if (Number.isFinite(parsed) && parsed >= 1) {
-      config = { ...config, max_rounds: parsed };
+  const maxRounds = maxRoundsOverride?.trim();
+  if (maxRounds) {
+    if (!/^\d+$/.test(maxRounds) || Number.parseInt(maxRounds, 10) < 1) {
+      throw new Error(`Invalid action input 'max-rounds': expected an integer >= 1, got '${maxRounds}'.`);
     }
+    config = { ...config, max_rounds: Number.parseInt(maxRounds, 10) };
   }
 
   return config;
@@ -141,7 +147,16 @@ export async function runAction(): Promise<void> {
     return;
   }
 
-  const trustedActorLogin = await client.fetchViewerLogin().catch(() => undefined);
+  // The identity PR Truce posts as; only its own receipts are trusted. `GET /user` works for PATs,
+  // but a GitHub App installation token gets 403, so App users name their bot via `bot-login`.
+  const botLoginInput = getInput("bot-login").trim();
+  const trustedActorLogin =
+    botLoginInput || (await client.fetchViewerLogin().catch(() => undefined));
+  if (!trustedActorLogin && token && token !== process.env.GITHUB_TOKEN) {
+    console.warn(
+      "[pr-truce] Could not determine the token's own login. If this is a GitHub App token, set the `bot-login` input (e.g. `my-app[bot]`) so PR Truce recognizes its own /defer receipts.",
+    );
+  }
 
   const config = await loadTrustedConfig(
     client,

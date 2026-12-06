@@ -7564,14 +7564,46 @@ function matchesExpectedType(value, expected) {
   if (expected === "string") return typeof value === "string";
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
-function validateConfigWarnings(raw) {
-  if (raw === null || raw === void 0) return [];
-  if (typeof raw !== "object" || Array.isArray(raw)) {
-    return ["Top-level config must be a YAML mapping/object."];
+var NUMBER_MINIMUMS = {
+  max_rounds: 1,
+  max_thread_replies: 2,
+  lock_contract_round: 1,
+  "ai_bot_policy.max_rounds": 1
+};
+var ENUM_VALUES = {
+  mode: ["summary", "gate"],
+  "classification.unlabeled_mode": ["triage", "review_state", "blocking", "non_blocking"],
+  "defer.allowed_authors": ["reviewer_or_maintainer", "maintainer", "anyone"]
+};
+function describeType(value) {
+  if (Array.isArray(value)) return "list";
+  if (value === null) return "null";
+  return typeof value;
+}
+function checkValue(path, value, expected, errors) {
+  if (!matchesExpectedType(value, expected)) {
+    errors.push(`Config key '${path}' expects ${expected}, got ${describeType(value)} (${JSON.stringify(value)}).`);
+    return;
   }
+  const allowed = ENUM_VALUES[path];
+  if (allowed && !allowed.includes(String(value))) {
+    errors.push(`Config key '${path}' expects ${allowed.join(" | ")}, got '${String(value)}'.`);
+    return;
+  }
+  const min = NUMBER_MINIMUMS[path];
+  if (min !== void 0 && (typeof value !== "number" || value < min)) {
+    errors.push(`Config key '${path}' must be >= ${min}, got ${String(value)}.`);
+  }
+}
+function validateConfig(raw) {
+  const errors = [];
   const warnings = [];
-  const obj = raw;
-  for (const [key, val] of Object.entries(obj)) {
+  if (raw === null || raw === void 0) return { errors, warnings };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    errors.push("Top-level config must be a YAML mapping/object.");
+    return { errors, warnings };
+  }
+  for (const [key, val] of Object.entries(raw)) {
     if (val === void 0) continue;
     const spec = SCHEMA_SPEC[key];
     if (!spec) {
@@ -7579,46 +7611,41 @@ function validateConfigWarnings(raw) {
       continue;
     }
     if (typeof spec === "string") {
-      if (!matchesExpectedType(val, spec)) {
-        warnings.push(`Config key '${key}' expects ${spec}, got ${typeof val}.`);
-      } else if (key === "mode" && val !== "summary" && val !== "gate") {
-        warnings.push(`Config key 'mode' expects 'summary' | 'gate', got '${String(val)}'.`);
-      }
-    } else {
-      if (typeof val !== "object" || val === null || Array.isArray(val)) {
-        warnings.push(`Config section '${key}' expects an object.`);
+      checkValue(key, val, spec, errors);
+      continue;
+    }
+    if (val === null) continue;
+    if (typeof val !== "object" || Array.isArray(val)) {
+      errors.push(`Config section '${key}' expects a mapping, got ${describeType(val)}.`);
+      continue;
+    }
+    for (const [subKey, subVal] of Object.entries(val)) {
+      if (subVal === void 0) continue;
+      const subSpec = spec[subKey];
+      if (!subSpec) {
+        warnings.push(`Unknown config key '${key}.${subKey}'.`);
         continue;
       }
-      for (const [subKey, subVal] of Object.entries(val)) {
-        if (subVal === void 0) continue;
-        const subSpec = spec[subKey];
-        if (!subSpec) {
-          warnings.push(`Unknown config key '${key}.${subKey}'.`);
-          continue;
-        }
-        if (!matchesExpectedType(subVal, subSpec)) {
-          warnings.push(`Config key '${key}.${subKey}' expects ${subSpec}, got ${typeof subVal}.`);
-        } else if (key === "classification" && subKey === "unlabeled_mode" && !["triage", "review_state", "blocking", "non_blocking"].includes(String(subVal))) {
-          warnings.push(
-            `Config key 'classification.unlabeled_mode' expects triage | review_state | blocking | non_blocking, got '${String(subVal)}'.`
-          );
-        } else if (key === "defer" && subKey === "allowed_authors" && !["reviewer_or_maintainer", "maintainer", "anyone"].includes(String(subVal))) {
-          warnings.push(
-            `Config key 'defer.allowed_authors' expects reviewer_or_maintainer | maintainer | anyone, got '${String(subVal)}'.`
-          );
-        }
-      }
+      checkValue(`${key}.${subKey}`, subVal, subSpec, errors);
     }
   }
-  return warnings;
+  return { errors, warnings };
 }
-function parseConfigYaml(yamlContent, onWarn = (msg) => console.warn(`[pr-truce] Config warning: ${msg}`)) {
+function validateConfigWarnings(raw) {
+  const { errors, warnings } = validateConfig(raw);
+  return [...errors, ...warnings];
+}
+function parseConfigYaml(yamlContent, onWarn = (msg) => console.warn(`[pr-truce] Config warning: ${msg}`), options = {}) {
   if (!yamlContent.trim()) {
     return mergeConfig();
   }
   const parsed = (0, import_yaml.parse)(yamlContent);
-  for (const warning of validateConfigWarnings(parsed)) {
-    onWarn(warning);
+  const { errors, warnings } = validateConfig(parsed);
+  if (options.strict && errors.length > 0) {
+    throw new Error(`Invalid config: ${errors.join(" ")}`);
+  }
+  for (const message of [...errors, ...warnings]) {
+    onWarn(message);
   }
   return mergeConfig(
     parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
@@ -9843,5 +9870,6 @@ export {
   resolveThreadOriginRound,
   stripNonSignalSections,
   stripQuotedAndFenced,
+  validateConfig,
   validateConfigWarnings
 };

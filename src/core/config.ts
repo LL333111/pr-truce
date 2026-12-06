@@ -47,16 +47,57 @@ function matchesExpectedType(value: unknown, expected: "boolean" | "number" | "s
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-export function validateConfigWarnings(raw: unknown): string[] {
-  if (raw === null || raw === undefined) return [];
+/** Minimum accepted value for numeric keys (values below it would silently fall back to defaults). */
+const NUMBER_MINIMUMS: Record<string, number> = {
+  max_rounds: 1,
+  max_thread_replies: 2,
+  lock_contract_round: 1,
+  "ai_bot_policy.max_rounds": 1,
+};
+
+const ENUM_VALUES: Record<string, string[]> = {
+  mode: ["summary", "gate"],
+  "classification.unlabeled_mode": ["triage", "review_state", "blocking", "non_blocking"],
+  "defer.allowed_authors": ["reviewer_or_maintainer", "maintainer", "anyone"],
+};
+
+function describeType(value: unknown): string {
+  if (Array.isArray(value)) return "list";
+  if (value === null) return "null";
+  return typeof value;
+}
+
+function checkValue(path: string, value: unknown, expected: "boolean" | "number" | "string" | "string[]", errors: string[]): void {
+  if (!matchesExpectedType(value, expected)) {
+    errors.push(`Config key '${path}' expects ${expected}, got ${describeType(value)} (${JSON.stringify(value)}).`);
+    return;
+  }
+  const allowed = ENUM_VALUES[path];
+  if (allowed && !allowed.includes(String(value))) {
+    errors.push(`Config key '${path}' expects ${allowed.join(" | ")}, got '${String(value)}'.`);
+    return;
+  }
+  const min = NUMBER_MINIMUMS[path];
+  if (min !== undefined && (typeof value !== "number" || value < min)) {
+    errors.push(`Config key '${path}' must be >= ${min}, got ${String(value)}.`);
+  }
+}
+
+/**
+ * Validates a parsed config. `errors` are values PR Truce would otherwise silently replace with
+ * defaults (wrong type, unknown enum value, out-of-range number, non-mapping section); `warnings`
+ * are unknown keys, which are ignored.
+ */
+export function validateConfig(raw: unknown): { errors: string[]; warnings: string[] } {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (raw === null || raw === undefined) return { errors, warnings };
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    return ["Top-level config must be a YAML mapping/object."];
+    errors.push("Top-level config must be a YAML mapping/object.");
+    return { errors, warnings };
   }
 
-  const warnings: string[] = [];
-  const obj = raw as Record<string, unknown>;
-
-  for (const [key, val] of Object.entries(obj)) {
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
     if (val === undefined) continue;
     const spec = SCHEMA_SPEC[key];
     if (!spec) {
@@ -64,59 +105,49 @@ export function validateConfigWarnings(raw: unknown): string[] {
       continue;
     }
     if (typeof spec === "string") {
-      if (!matchesExpectedType(val, spec)) {
-        warnings.push(`Config key '${key}' expects ${spec}, got ${typeof val}.`);
-      } else if (key === "mode" && val !== "summary" && val !== "gate") {
-        warnings.push(`Config key 'mode' expects 'summary' | 'gate', got '${String(val)}'.`);
-      }
-    } else {
-      if (typeof val !== "object" || val === null || Array.isArray(val)) {
-        warnings.push(`Config section '${key}' expects an object.`);
+      checkValue(key, val, spec, errors);
+      continue;
+    }
+    if (val === null) continue; // an empty section (`gate:`) means "use defaults"
+    if (typeof val !== "object" || Array.isArray(val)) {
+      errors.push(`Config section '${key}' expects a mapping, got ${describeType(val)}.`);
+      continue;
+    }
+    for (const [subKey, subVal] of Object.entries(val as Record<string, unknown>)) {
+      if (subVal === undefined) continue;
+      const subSpec = spec[subKey];
+      if (!subSpec) {
+        warnings.push(`Unknown config key '${key}.${subKey}'.`);
         continue;
       }
-      for (const [subKey, subVal] of Object.entries(val as Record<string, unknown>)) {
-        if (subVal === undefined) continue;
-        const subSpec = spec[subKey];
-        if (!subSpec) {
-          warnings.push(`Unknown config key '${key}.${subKey}'.`);
-          continue;
-        }
-        if (!matchesExpectedType(subVal, subSpec)) {
-          warnings.push(`Config key '${key}.${subKey}' expects ${subSpec}, got ${typeof subVal}.`);
-        } else if (
-          key === "classification" &&
-          subKey === "unlabeled_mode" &&
-          !["triage", "review_state", "blocking", "non_blocking"].includes(String(subVal))
-        ) {
-          warnings.push(
-            `Config key 'classification.unlabeled_mode' expects triage | review_state | blocking | non_blocking, got '${String(subVal)}'.`,
-          );
-        } else if (
-          key === "defer" &&
-          subKey === "allowed_authors" &&
-          !["reviewer_or_maintainer", "maintainer", "anyone"].includes(String(subVal))
-        ) {
-          warnings.push(
-            `Config key 'defer.allowed_authors' expects reviewer_or_maintainer | maintainer | anyone, got '${String(subVal)}'.`,
-          );
-        }
-      }
+      checkValue(`${key}.${subKey}`, subVal, subSpec, errors);
     }
   }
 
-  return warnings;
+  return { errors, warnings };
+}
+
+/** All problems (errors and warnings) as one list. Kept for callers that only log. */
+export function validateConfigWarnings(raw: unknown): string[] {
+  const { errors, warnings } = validateConfig(raw);
+  return [...errors, ...warnings];
 }
 
 export function parseConfigYaml(
   yamlContent: string,
   onWarn: (message: string) => void = (msg) => console.warn(`[pr-truce] Config warning: ${msg}`),
+  options: { strict?: boolean } = {},
 ): import("./types.js").TruceConfig {
   if (!yamlContent.trim()) {
     return mergeConfig();
   }
   const parsed = parseYaml(yamlContent) as unknown;
-  for (const warning of validateConfigWarnings(parsed)) {
-    onWarn(warning);
+  const { errors, warnings } = validateConfig(parsed);
+  if (options.strict && errors.length > 0) {
+    throw new Error(`Invalid config: ${errors.join(" ")}`);
+  }
+  for (const message of [...errors, ...warnings]) {
+    onWarn(message);
   }
   return mergeConfig(
     parsed && typeof parsed === "object" && !Array.isArray(parsed)

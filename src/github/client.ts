@@ -927,6 +927,8 @@ export class GitHubClient {
     labels: string[] = [],
     options: { actorLogin?: string } = {},
   ): Promise<{ number: number; url: string } | null> {
+    // Open issues only: a closed follow-up was finished or dropped on purpose, so a new /defer of the
+    // same thread must open a fresh issue rather than point at the closed one.
     const marker = formatDeferSourceMarker(prNumber, threadId);
     const actorLower = options.actorLogin?.toLowerCase();
     const labelParam = labels[0] ? `&labels=${encodeURIComponent(labels[0])}` : "";
@@ -935,7 +937,7 @@ export class GitHubClient {
     for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
       const issues = await this.rest<unknown>(
         "GET",
-        `/repos/${owner}/${repo}/issues?state=all&per_page=100&sort=created&direction=desc&page=${page}${labelParam}`,
+        `/repos/${owner}/${repo}/issues?state=open&per_page=100&sort=created&direction=desc&page=${page}${labelParam}`,
       );
       if (!Array.isArray(issues)) {
         break;
