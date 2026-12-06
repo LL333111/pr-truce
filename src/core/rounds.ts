@@ -42,21 +42,41 @@ function buildPushTimestamps(pr: PullRequestSnapshot): Array<{ at: string; ms: n
  * submits feedback against a different commit OID than the previous round (protecting
  * round counts against rebase + force-push).
  */
+/**
+ * True when no human reviewer is involved: nobody else is requested, and nobody but the author
+ * (and bots) has reviewed or commented on a thread. Typical for a solo repo with an AI reviewer,
+ * where the AI's reviews are the review rounds and nobody else will ever "sign off".
+ */
+export function isSoloReviewPr(pr: PullRequestSnapshot, config: TruceConfig): boolean {
+  const authorLower = pr.authorLogin.toLowerCase();
+  const isHuman = (login: string, isBot: boolean) =>
+    login.toLowerCase() !== authorLower &&
+    !isBotAccount(login, isBot) &&
+    !isKnownBot(login, isBot, config);
+  if (pr.requestedReviewers.some((r) => r.toLowerCase() !== authorLower)) return false;
+  if (pr.reviews.some((r) => isHuman(r.authorLogin, r.authorIsBot))) return false;
+  return !pr.threads.some((t) => t.comments.some((c) => isHuman(c.authorLogin, c.authorIsBot)));
+}
+
 export function computeRoundMilestones(
   pr: PullRequestSnapshot,
   config: TruceConfig,
 ): RoundMilestone[] {
   const authorLower = pr.authorLogin.toLowerCase();
+  // Rounds normally come from human reviews only (AI bots re-comment on every push). In a solo PR
+  // the known AI reviewers are the only reviewers, so their reviews define the rounds instead.
+  const fromAiReviewers = isSoloReviewPr(pr, config);
+  const countsAsReviewer = (login: string, isBot: boolean) =>
+    fromAiReviewers
+      ? isKnownBot(login, isBot, config)
+      : !isBotAccount(login, isBot) && !isKnownBot(login, isBot, config);
 
   const feedbackEvents: TimelineFeedbackEvent[] = [];
 
   for (const review of pr.reviews) {
     if (review.authorLogin.toLowerCase() === authorLower) continue;
     if (review.state === "PENDING" || review.state === "DISMISSED") continue;
-    if (
-      isBotAccount(review.authorLogin, review.authorIsBot) ||
-      isKnownBot(review.authorLogin, review.authorIsBot, config)
-    ) {
+    if (!countsAsReviewer(review.authorLogin, review.authorIsBot)) {
       continue;
     }
     feedbackEvents.push({
@@ -73,10 +93,7 @@ export function computeRoundMilestones(
     const root = thread.comments[0];
     if (!root) continue;
     if (root.authorLogin.toLowerCase() === authorLower) continue;
-    if (
-      isBotAccount(root.authorLogin, root.authorIsBot) ||
-      isKnownBot(root.authorLogin, root.authorIsBot, config)
-    ) {
+    if (!countsAsReviewer(root.authorLogin, root.authorIsBot)) {
       continue;
     }
     const ms = toMs(root.createdAt);
@@ -203,6 +220,34 @@ export function computeAttentionState(
   }
 
   const authorLower = pr.authorLogin.toLowerCase();
+
+  // Solo PR (no human reviewer involved): never wait on a reviewer who does not exist. The author
+  // owns every next step, and with nothing blocking the PR is ready.
+  if (isSoloReviewPr(pr, config)) {
+    const mustFix = unresolvedBlocking.length + bodyOnlyChangeRequestsCount;
+    if (mustFix > 0) {
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        reason: `${mustFix} must-fix item(s) from AI review`,
+      };
+    }
+    if (unresolvedNeedsTriage.length > 0) {
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        reason: `${unresolvedNeedsTriage.length} AI comment(s) to confirm — fix them, or reply /non-blocking`,
+      };
+    }
+    return {
+      waitingOn: "ready",
+      actors: [pr.authorLogin],
+      reason:
+        milestones.length > 0
+          ? "Nothing blocking left from AI review; no human reviewer requested"
+          : "No reviewer requested and nothing blocking",
+    };
+  }
 
   // Track latest decisive review state (APPROVED / CHANGES_REQUESTED) per human reviewer
   // separately from general participation so COMMENTED thread replies never overwrite an approval

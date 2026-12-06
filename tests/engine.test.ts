@@ -353,7 +353,7 @@ describe("evaluateConvergence", () => {
     expect(dashboard).toContain("Keep verification independent of local cache");
   });
 
-  it("renders unambiguous Round 0 summary without Gate passing and shows TBD when unassigned", () => {
+  it("renders an unambiguous Round 0 summary for a solo PR with no reviews and never shows a TBD reviewer", () => {
     const pr = basePr({
       requestedReviewers: [],
       reviews: [],
@@ -364,8 +364,10 @@ describe("evaluateConvergence", () => {
     const state = evaluateConvergence(pr, DEFAULT_CONFIG);
     const dashboard = renderDashboard(state, DEFAULT_CONFIG);
 
-    expect(dashboard).toContain("### PR Truce · Waiting for initial review");
-    expect(dashboard).toContain("Waiting on reviewer (**TBD**)");
+    expect(state.soloReview).toBe(true);
+    expect(dashboard).toContain("### PR Truce · No reviews yet");
+    expect(dashboard).toContain("**Next:** Ready to merge (`@alice`) — _No reviewer requested and nothing blocking_");
+    expect(dashboard).not.toContain("TBD");
     expect(dashboard).not.toContain("Gate passing");
     expect(dashboard).not.toContain("Round 0/3");
     expect(dashboard).not.toContain("**Gate (");
@@ -898,5 +900,74 @@ describe("evaluateConvergence", () => {
     expect(triageState.unresolvedNeedsTriage).toHaveLength(1);
     expect(triageState.gate.passed).toBe(false);
     expect(renderDashboard(triageState, triageCfg)).toContain("#### Needs confirmation (1)");
+  });
+
+  it("treats AI reviews as the review rounds in a solo PR and never waits on a reviewer", () => {
+    const aiReview = (id: string, at: string, commitOid: string) => ({
+      id,
+      authorLogin: "coderabbitai[bot]",
+      authorIsBot: true,
+      state: "COMMENTED" as const,
+      submittedAt: at,
+      body: "",
+      commitOid,
+    });
+    const aiThread = (id: string, at: string, body: string, isResolved = false) => ({
+      id,
+      path: "src/limit.ts",
+      line: 7,
+      isResolved,
+      comments: [{ id: `c-${id}`, authorLogin: "coderabbitai[bot]", authorIsBot: true, body, createdAt: at }],
+    });
+    const major = "**🟠 Major** · **Functional Correctness**\n\nRace in refill().";
+    const minor = "**🟡 Minor** · **Style**\n\nRename x.";
+
+    // Round 1: CodeRabbit flags a Major -> waiting on the author, not on a reviewer.
+    const r1 = evaluateConvergence(
+      basePr({
+        requestedReviewers: [],
+        reviews: [aiReview("r1", "2026-11-20T09:10:00Z", "c1")],
+        threads: [aiThread("t1", "2026-11-20T09:10:00Z", major), aiThread("t2", "2026-11-20T09:10:00Z", minor)],
+      }),
+      DEFAULT_CONFIG,
+    );
+    expect(r1.soloReview).toBe(true);
+    expect(r1.currentRound).toBe(1);
+    expect(r1.statusHeadline).toBe("### PR Truce · Round 1/3 · 1 blocking left");
+    expect(r1.attention).toMatchObject({ waitingOn: "author", actors: ["alice"] });
+    const dash1 = renderDashboard(r1, DEFAULT_CONFIG);
+    expect(dash1).toContain("**Next:** Waiting on author (`@alice`) — _1 must-fix item(s) from AI review_");
+    expect(dash1).not.toContain("TBD");
+    expect(dash1).not.toContain("Waiting for initial review");
+
+    // Round 2: author pushed a fix, resolved the Major, CodeRabbit re-reviewed -> ready to merge.
+    const r2 = evaluateConvergence(
+      basePr({
+        requestedReviewers: [],
+        commits: [
+          { sha: "c1", committedAt: "2026-11-20T09:05:00Z", authorLogin: "alice" },
+          { sha: "c2", committedAt: "2026-11-20T11:00:00Z", authorLogin: "alice" },
+        ],
+        reviews: [aiReview("r1", "2026-11-20T09:10:00Z", "c1"), aiReview("r2", "2026-11-20T11:05:00Z", "c2")],
+        threads: [
+          aiThread("t1", "2026-11-20T09:10:00Z", major, true),
+          aiThread("t2", "2026-11-20T09:10:00Z", minor),
+        ],
+      }),
+      DEFAULT_CONFIG,
+    );
+    expect(r2.currentRound).toBe(2);
+    expect(r2.attention.waitingOn).toBe("ready");
+    expect(r2.gate.passed).toBe(true);
+    expect(r2.statusHeadline).toBe("### PR Truce · Round 2/3 · Ready to merge");
+    expect(renderDashboard(r2, DEFAULT_CONFIG)).not.toContain("TBD");
+
+    // A requested human reviewer turns solo mode off: bot reviews no longer count as rounds.
+    const team = evaluateConvergence(
+      basePr({ requestedReviewers: ["bob"], reviews: [aiReview("r1", "2026-11-20T09:10:00Z", "c1")], threads: [] }),
+      DEFAULT_CONFIG,
+    );
+    expect(team.soloReview).toBe(false);
+    expect(team.currentRound).toBe(0);
   });
 });

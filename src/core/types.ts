@@ -230,6 +230,8 @@ export interface ConvergenceState {
   aiSuppressedThreads: ClassifiedThread[];
   activeChangeRequests: ReviewSnapshot[];
   bodyOnlyChangeRequests: ReviewSnapshot[];
+  /** No human reviewer involved (solo repo + AI reviewers): AI reviews define rounds, nobody to wait on. */
+  soloReview: boolean;
   statusHeadline: string;
   circuitBreaker: CircuitBreakerState;
   gate: GateVerdict;
