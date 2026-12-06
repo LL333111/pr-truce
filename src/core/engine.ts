@@ -183,9 +183,11 @@ export function evaluateConvergence(
     (t) => t.severity === "blocking" && t.thread.isResolved,
   );
   const resolvedThreads = classifiedThreads.filter((t) => t.thread.isResolved && !t.isDeferred);
-  const unresolvedNonBlocking = classifiedThreads.filter(
+  const unresolvedNonBlockingAll = classifiedThreads.filter(
     (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred,
   );
+  const unresolvedAiUnrated = unresolvedNonBlockingAll.filter((t) => t.label === "ai-unrated");
+  const unresolvedNonBlocking = unresolvedNonBlockingAll.filter((t) => t.label !== "ai-unrated");
   const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const postRoundOneThreads = classifiedThreads.filter((t) => t.isPostRoundOne);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
@@ -319,6 +321,11 @@ export function evaluateConvergence(
       `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`,
     );
   }
+  if (unresolvedAiUnrated.length > 0) {
+    notes.push(
+      `${unresolvedAiUnrated.length} unrated AI ${unresolvedAiUnrated.length === 1 ? "suggestion" : "suggestions"}`,
+    );
+  }
   if (deferredThreads.length > 0) {
     notes.push(`${deferredThreads.length} deferred`);
   }
@@ -428,6 +435,7 @@ export function evaluateConvergence(
     resolvedBlocking,
     resolvedThreads,
     unresolvedNonBlocking,
+    unresolvedAiUnrated,
     deferredThreads,
     postRoundOneThreads,
     lockedContractItems,

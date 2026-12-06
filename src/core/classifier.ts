@@ -631,6 +631,19 @@ export function classifyThread(
           suppressedByAiCap: false,
           summary,
         };
+      } else if (config.ai_bot_policy.unrated === "collapse") {
+        // No severity rating (e.g. Copilot): keep it visible but out of the way. It never blocks;
+        // an authorized `/blocking` reply promotes it (handled by the override above).
+        return {
+          severity: "non_blocking",
+          label: "ai-unrated",
+          reason: "AI reviewer gave no severity rating — listed under AI suggestions (unrated); reply /blocking to promote",
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || undefined,
+          suppressedByAiCap: false,
+          summary,
+        };
       } else {
         return {
           severity: "needs_triage",

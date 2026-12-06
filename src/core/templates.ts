@@ -100,6 +100,8 @@ ai_bot_policy:
   enabled: true
   downgrade_nits: true
   max_rounds: 2
+  # Bot comments with no severity rating (e.g. Copilot): collapse | needs_triage
+  unrated: collapse
   known_bots:
     - coderabbitai[bot]
     - cursor[bot]

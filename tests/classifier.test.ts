@@ -651,7 +651,7 @@ describe("classifyThread", () => {
     );
     expect(geminiLow.severity).toBe("non_blocking");
 
-    // Unrecognized AI bot comment mentioning "bug workaround" without badge -> needs_triage in R1, ai-capped in R3
+    // Unrated AI bot comment mentioning "bug workaround" -> collapsed ai-unrated in R1 (default), ai-capped in R3
     const copilotR1 = classifyThread(
       makeThread("You could simplify this bug workaround using Array.from.", {
         author: "copilot-pull-request-reviewer[bot]",
@@ -660,7 +660,28 @@ describe("classifyThread", () => {
       1,
       DEFAULT_CONFIG,
     );
-    expect(copilotR1.severity).toBe("needs_triage");
+    expect(copilotR1.severity).toBe("non_blocking");
+    expect(copilotR1.label).toBe("ai-unrated");
+
+    // ai_bot_policy.unrated: needs_triage restores per-comment human confirmation
+    const copilotTriage = classifyThread(
+      makeThread("You could simplify this bug workaround using Array.from.", {
+        author: "copilot-pull-request-reviewer[bot]",
+        isBot: true,
+      }),
+      1,
+      mergeConfig({ ai_bot_policy: { unrated: "needs_triage" } }),
+    );
+    expect(copilotTriage.severity).toBe("needs_triage");
+
+    // A maintainer's /blocking reply promotes an unrated AI comment to Must fix
+    const unratedThread = makeThread("Possible off-by-one in the pagination loop.", {
+      author: "copilot-pull-request-reviewer[bot]",
+      isBot: true,
+      replies: [{ author: "bob", body: "/blocking" }],
+    });
+    unratedThread.comments[1]!.authorAssociation = "MEMBER";
+    expect(classifyThread(unratedThread, 1, DEFAULT_CONFIG, "alice").severity).toBe("blocking");
 
     const copilotR3 = classifyThread(
       makeThread("You could simplify this bug workaround using Array.from.", {
@@ -714,7 +735,7 @@ describe("classifyThread", () => {
     expect(cr("_⚠️ Potential issue_ | _🟠 Major_\n\n**Null check missing.**").severity).toBe("blocking");
 
     // A prose line that merely mentions "major" is not a badge row.
-    expect(cr("This is a major refactor | consider splitting it into smaller PRs.").severity).toBe("needs_triage");
+    expect(cr("This is a major refactor | consider splitting it into smaller PRs.").label).toBe("ai-unrated");
   });
 
   it("rejects defer receipts authored by unrelated third-party bots", () => {

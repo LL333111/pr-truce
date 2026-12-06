@@ -834,4 +834,69 @@ describe("evaluateConvergence", () => {
     expect(unrelated.bodyOnlyChangeRequests).toHaveLength(1);
     expect(unrelated.statusHeadline).toContain("2 blocking left");
   });
+
+  it("collapses unrated AI comments into their own non-blocking section, with a needs_triage opt-out", () => {
+    const pr = basePr({
+      reviews: [
+        {
+          id: "r-copilot",
+          authorLogin: "copilot-pull-request-reviewer[bot]",
+          authorIsBot: true,
+          state: "COMMENTED",
+          submittedAt: "2026-11-20T09:30:00Z",
+          body: "",
+        },
+        {
+          id: "r-bob",
+          authorLogin: "bob",
+          authorIsBot: false,
+          state: "APPROVED",
+          submittedAt: "2026-11-20T10:00:00Z",
+          body: "",
+        },
+      ],
+      threads: [
+        {
+          id: "t-copilot",
+          path: "src/limit.ts",
+          line: 9,
+          isResolved: false,
+          comments: [
+            {
+              id: "cp1",
+              authorLogin: "copilot-pull-request-reviewer[bot]",
+              authorIsBot: true,
+              body: "Consider extracting this retry loop into a helper for readability.",
+              createdAt: "2026-11-20T09:30:00Z",
+            },
+          ],
+        },
+      ],
+    });
+
+    // Default (collapse): not "to confirm", gate passes even with fail_on_needs_triage.
+    const cfg = mergeConfig({ mode: "gate", gate: { fail_on_needs_triage: true } });
+    const state = evaluateConvergence(pr, cfg);
+    expect(state.unresolvedAiUnrated).toHaveLength(1);
+    expect(state.unresolvedNeedsTriage).toHaveLength(0);
+    expect(state.unresolvedNonBlocking).toHaveLength(0);
+    expect(state.gate.passed).toBe(true);
+    expect(state.gate.title).toContain("1 unrated AI suggestion");
+    const dash = renderDashboard(state, cfg);
+    expect(dash).toContain("<details><summary>AI suggestions — unrated (1)</summary>");
+    expect(dash).toContain("`copilot-pull-request-reviewer` Consider extracting this retry loop");
+    expect(dash).not.toContain("Needs confirmation");
+
+    // Opt-out: unrated: needs_triage puts it back under Needs confirmation (and fails the gate here).
+    const triageCfg = mergeConfig({
+      mode: "gate",
+      gate: { fail_on_needs_triage: true },
+      ai_bot_policy: { unrated: "needs_triage" },
+    });
+    const triageState = evaluateConvergence(pr, triageCfg);
+    expect(triageState.unresolvedAiUnrated).toHaveLength(0);
+    expect(triageState.unresolvedNeedsTriage).toHaveLength(1);
+    expect(triageState.gate.passed).toBe(false);
+    expect(renderDashboard(triageState, triageCfg)).toContain("#### Needs confirmation (1)");
+  });
 });

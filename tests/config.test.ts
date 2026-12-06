@@ -15,6 +15,9 @@ describe("config validation", () => {
       /'ai_bot_policy.known_bots' expects string\[\], got string/,
     );
     expect(() => strict("defer:\n  allowed_authors: everyone\n")).toThrow(/'defer.allowed_authors'/);
+    expect(() => strict("ai_bot_policy:\n  unrated: hide\n")).toThrow(
+      /'ai_bot_policy.unrated' expects collapse \| needs_triage, got 'hide'/,
+    );
     expect(() => strict("gate: true\n")).toThrow(/section 'gate' expects a mapping, got boolean/);
     expect(() => strict("- mode: gate\n")).toThrow(/Top-level config must be a YAML mapping/);
   });

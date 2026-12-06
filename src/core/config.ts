@@ -18,6 +18,7 @@ const SCHEMA_SPEC: Record<string, Record<string, "boolean" | "number" | "string"
     downgrade_nits: "boolean",
     max_rounds: "number",
     known_bots: "string[]",
+    unrated: "string",
   },
   defer: {
     enabled: "boolean",
@@ -59,6 +60,7 @@ const ENUM_VALUES: Record<string, string[]> = {
   mode: ["summary", "gate"],
   "classification.unlabeled_mode": ["triage", "review_state", "blocking", "non_blocking"],
   "defer.allowed_authors": ["reviewer_or_maintainer", "maintainer", "anyone"],
+  "ai_bot_policy.unrated": ["collapse", "needs_triage"],
 };
 
 function describeType(value: unknown): string {

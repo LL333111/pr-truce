@@ -109,6 +109,7 @@ jobs:
 每次 PR 更新或评论触发时，`pr-truce` 会分页拉取完整时间线并原地更新唯一一条置顶摘要评论（开启 `mode: gate` 时同步更新 `PR Truce Gate` Check Run）：
 
 - **三档诚实分类**：首屏直接展开 **Must fix（必改项）** 和 **Needs confirmation（未标注人类 `COMMENTED` 评论，防漏真 bug）**，同时折叠 `nit:` / AI 降噪建议、已延期项和已解决项。
+- **AI 未评级建议单独折叠**：读取各 AI reviewer 自己标的严重级别（CodeRabbit 的 Critical/Major/Minor/Trivial、Gemini 的 high/medium/low、`[P1]`/`[P2]` 标签）。完全没有评级的 bot 评论（大多数 Copilot 评论）放进折叠的 **AI suggestions — unrated** 区，不挡合并；维护者在线程里回复 `/blocking` 可升级为必改项，也可设置 `ai_bot_policy.unrated: needs_triage` 改为逐条人工确认。
 - **可靠幂等的 `/defer`**：只有权限符合（默认线程评审者或仓内维护者）且 Follow-up Issue 创建成功后，才将该线程标为已延期并附 Issue 链接；重试同一指令不会重复建单。
 - **AI Bot 降噪封顶**：自动降级风格类 nit，并在第 2 轮后封顶 CodeRabbit / Cursor Bugbot / Copilot / Gemini Code Assist / Codex / Claude 等 AI Reviewer 的非致命新评论。
 - **可选 3 轮熔断器**：默认关闭以降低首次试用摩擦；设置 `circuit_breaker.enabled: true` 后可提示超时轮次和拉锯线程。

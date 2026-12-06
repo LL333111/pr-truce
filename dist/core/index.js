@@ -7403,6 +7403,7 @@ var DEFAULT_CONFIG = {
     enabled: true,
     downgrade_nits: true,
     max_rounds: 2,
+    unrated: "collapse",
     known_bots: [
       "coderabbitai[bot]",
       "cursor[bot]",
@@ -7488,7 +7489,8 @@ function mergeConfig(partial) {
       known_bots: asStringArray(
         input.ai_bot_policy?.known_bots,
         DEFAULT_CONFIG.ai_bot_policy.known_bots
-      )
+      ),
+      unrated: input.ai_bot_policy?.unrated === "needs_triage" || input.ai_bot_policy?.unrated === "collapse" ? input.ai_bot_policy.unrated : DEFAULT_CONFIG.ai_bot_policy.unrated
     },
     defer: {
       enabled: asBoolean(input.defer?.enabled, DEFAULT_CONFIG.defer.enabled),
@@ -7536,7 +7538,8 @@ var SCHEMA_SPEC = {
     enabled: "boolean",
     downgrade_nits: "boolean",
     max_rounds: "number",
-    known_bots: "string[]"
+    known_bots: "string[]",
+    unrated: "string"
   },
   defer: {
     enabled: "boolean",
@@ -7573,7 +7576,8 @@ var NUMBER_MINIMUMS = {
 var ENUM_VALUES = {
   mode: ["summary", "gate"],
   "classification.unlabeled_mode": ["triage", "review_state", "blocking", "non_blocking"],
-  "defer.allowed_authors": ["reviewer_or_maintainer", "maintainer", "anyone"]
+  "defer.allowed_authors": ["reviewer_or_maintainer", "maintainer", "anyone"],
+  "ai_bot_policy.unrated": ["collapse", "needs_triage"]
 };
 function describeType(value) {
   if (Array.isArray(value)) return "list";
@@ -8376,6 +8380,17 @@ function classifyThread(thread, originRound, config, prAuthor, options = {}) {
           suppressedByAiCap: false,
           summary
         };
+      } else if (config.ai_bot_policy.unrated === "collapse") {
+        return {
+          severity: "non_blocking",
+          label: "ai-unrated",
+          reason: "AI reviewer gave no severity rating \u2014 listed under AI suggestions (unrated); reply /blocking to promote",
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || void 0,
+          suppressedByAiCap: false,
+          summary
+        };
       } else {
         return {
           severity: "needs_triage",
@@ -8801,9 +8816,11 @@ function evaluateConvergence(pr, config, options = {}) {
     (t) => t.severity === "blocking" && t.thread.isResolved
   );
   const resolvedThreads = classifiedThreads.filter((t) => t.thread.isResolved && !t.isDeferred);
-  const unresolvedNonBlocking = classifiedThreads.filter(
+  const unresolvedNonBlockingAll = classifiedThreads.filter(
     (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred
   );
+  const unresolvedAiUnrated = unresolvedNonBlockingAll.filter((t) => t.label === "ai-unrated");
+  const unresolvedNonBlocking = unresolvedNonBlockingAll.filter((t) => t.label !== "ai-unrated");
   const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const postRoundOneThreads = classifiedThreads.filter((t) => t.isPostRoundOne);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
@@ -8904,6 +8921,11 @@ function evaluateConvergence(pr, config, options = {}) {
       `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`
     );
   }
+  if (unresolvedAiUnrated.length > 0) {
+    notes.push(
+      `${unresolvedAiUnrated.length} unrated AI ${unresolvedAiUnrated.length === 1 ? "suggestion" : "suggestions"}`
+    );
+  }
   if (deferredThreads.length > 0) {
     notes.push(`${deferredThreads.length} deferred`);
   }
@@ -8983,6 +9005,7 @@ function evaluateConvergence(pr, config, options = {}) {
     resolvedBlocking,
     resolvedThreads,
     unresolvedNonBlocking,
+    unresolvedAiUnrated,
     deferredThreads,
     postRoundOneThreads,
     lockedContractItems,
@@ -9101,6 +9124,23 @@ function renderDashboard(state, config) {
         `- [ ] ${formatSummaryText(item)} \u2014 ${formatLocation(item)}${roundBadge}${deferNote}`
       );
     }
+    lines.push("");
+  }
+  if (state.unresolvedAiUnrated.length > 0) {
+    lines.push(
+      `<details><summary>AI suggestions \u2014 unrated (${state.unresolvedAiUnrated.length})</summary>`
+    );
+    lines.push("");
+    lines.push(
+      "_The AI reviewer gave these no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._"
+    );
+    lines.push("");
+    for (const item of state.unresolvedAiUnrated) {
+      const bot = (item.thread.comments[0]?.authorLogin ?? "bot").replace(/\[bot\]$/, "");
+      lines.push(`- \`${bot}\` ${formatSummaryText(item)} \u2014 ${formatLocation(item)}`);
+    }
+    lines.push("");
+    lines.push("</details>");
     lines.push("");
   }
   if (state.deferredThreads.length > 0) {
@@ -9797,6 +9837,8 @@ ai_bot_policy:
   enabled: true
   downgrade_nits: true
   max_rounds: 2
+  # Bot comments with no severity rating (e.g. Copilot): collapse | needs_triage
+  unrated: collapse
   known_bots:
     - coderabbitai[bot]
     - cursor[bot]
