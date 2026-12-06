@@ -221,7 +221,7 @@ export function evaluateConvergence(
   const pingPongThreads = classifiedThreads.filter((t) => t.isPingPongThread);
   const aiSuppressedThreads = classifiedThreads.filter((t) => t.suppressedByAiCap);
 
-  // Evaluate Circuit Breaker (optional — disabled by default in v0.2)
+  // Evaluate Circuit Breaker (optional, disabled by default)
   let circuitBreaker: CircuitBreakerState = {
     tripped: false,
     clearedBySync: false,

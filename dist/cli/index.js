@@ -7669,7 +7669,8 @@ function parseConfigYaml(yamlContent, onWarn = (msg) => console.warn(`[pr-truce]
 
 // src/core/ai-adapters.ts
 function normalizeBotLogin(login) {
-  return login.toLowerCase().replace(/\[bot\]$/, "");
+  const norm = login.toLowerCase().replace(/\[bot\]$/, "");
+  return norm === "copilot" ? "copilot-pull-request-reviewer" : norm;
 }
 function stripDetailsBlocks(body) {
   const tag = /<(\/?)details\b[^>]*>/gi;
