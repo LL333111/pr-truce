@@ -157,7 +157,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   for (let i = 1; i < args.length; i += 1) {
     const arg = args[i]!;
-    if (arg.startsWith("--")) {
+    if (arg === "-h") {
+      flags.help = true;
+    } else if (arg.startsWith("--")) {
       const eqIdx = arg.indexOf("=");
       if (eqIdx !== -1) {
         flags[arg.slice(2, eqIdx)] = arg.slice(eqIdx + 1);
@@ -382,6 +384,12 @@ function runDemo(flags: Record<string, string | boolean>): void {
 
 async function main(): Promise<void> {
   const { command, target, flags } = parseArgs(process.argv);
+
+  // `pr-truce <command> --help` prints help instead of running the command (init would write files).
+  if (flags.help) {
+    printHelp();
+    return;
+  }
 
   switch (command) {
     case "audit":

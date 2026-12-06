@@ -7671,6 +7671,14 @@ function normalizeBotLogin(login) {
   const norm = login.toLowerCase().replace(/\[bot\]$/, "");
   return norm === "copilot" ? "copilot-pull-request-reviewer" : norm;
 }
+function isCopilotReviewer(login) {
+  return normalizeBotLogin(login) === "copilot-pull-request-reviewer";
+}
+function isBotReviewFailureNotice(body) {
+  return /\b(?:unable to (?:review|generate a review)|could(?: not|n't) review|failed to review|review (?:failed|was skipped)|insufficient (?:remaining )?quota|rate limit (?:exceeded|reached))\b/i.test(
+    body
+  );
+}
 function stripDetailsBlocks(body) {
   const tag = /<(\/?)details\b[^>]*>/gi;
   let out = "";
@@ -8491,10 +8499,16 @@ function buildPushTimestamps(pr) {
   entries.sort((a, b) => a.ms - b.ms);
   return entries;
 }
+function humanRequestedReviewers(pr, config) {
+  const authorLower = pr.authorLogin.toLowerCase();
+  return pr.requestedReviewers.filter(
+    (r) => r.toLowerCase() !== authorLower && !isBotAccount(r, false) && !isKnownBot(r, false, config)
+  );
+}
 function isSoloReviewPr(pr, config) {
   const authorLower = pr.authorLogin.toLowerCase();
   const isHuman = (login, isBot) => login.toLowerCase() !== authorLower && !isBotAccount(login, isBot) && !isKnownBot(login, isBot, config);
-  if (pr.requestedReviewers.some((r) => r.toLowerCase() !== authorLower)) return false;
+  if (humanRequestedReviewers(pr, config).length > 0) return false;
   if (pr.reviews.some((r) => isHuman(r.authorLogin, r.authorIsBot))) return false;
   return !pr.threads.some((t) => t.comments.some((c) => isHuman(c.authorLogin, c.authorIsBot)));
 }
@@ -8507,6 +8521,9 @@ function computeRoundMilestones(pr, config) {
     if (review.authorLogin.toLowerCase() === authorLower) continue;
     if (review.state === "PENDING" || review.state === "DISMISSED") continue;
     if (!countsAsReviewer(review.authorLogin, review.authorIsBot)) {
+      continue;
+    }
+    if (fromAiReviewers && isBotReviewFailureNotice(review.body) && !pr.threads.some((t) => t.comments.some((c) => c.reviewId === review.id))) {
       continue;
     }
     feedbackEvents.push({
@@ -8655,9 +8672,7 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config, unres
     }
   }
   const humanReviewers = Array.from(humanReviewersSet);
-  const requestedReviewers = pr.requestedReviewers.filter(
-    (r) => r.toLowerCase() !== authorLower
-  );
+  const requestedReviewers = humanRequestedReviewers(pr, config);
   const pendingRequestedReviewers = requestedReviewers.filter(
     (r) => latestDecisionByReviewer.get(r.toLowerCase())?.state !== "APPROVED"
   );
@@ -9090,6 +9105,7 @@ function evaluateConvergence(pr, config, options = {}) {
     activeChangeRequests,
     bodyOnlyChangeRequests,
     soloReview,
+    copilotReviewPending: pr.requestedReviewers.some(isCopilotReviewer),
     statusHeadline,
     circuitBreaker,
     gate
@@ -9122,6 +9138,9 @@ function formatNextLine(state) {
     case "draft":
       return `**Next:** Draft (${mentions}) \u2014 _Mark ready for review when you want reviewers notified_`;
     case "ready":
+      if (state.soloReview && state.currentRound === 0) {
+        return `**Next:** Nothing blocking yet (${mentions}) \u2014 _No reviews yet; this summary updates when an AI reviewer posts_`;
+      }
       return `**Next:** Ready to merge (${mentions}) \u2014 _${reason}_`;
     case "author": {
       const handoff = nextActors && nextActors.length > 0 ? `; then ${formatActorList(nextActors)} re-reviews` : "";
@@ -9265,6 +9284,12 @@ function renderDashboard(state, config) {
     );
     lines.push("");
   }
+  if (state.copilotReviewPending) {
+    lines.push(
+      "> Copilot review requested. GitHub holds workflow runs that Copilot triggers for approval, so after it posts, comment `/truce` (or click **Approve and run workflows**) to refresh this summary."
+    );
+    lines.push("");
+  }
   const completenessNote = state.completeness.complete ? "Data: complete" : `Data: partial (${state.completeness.truncatedSections.join(", ")})`;
   lines.push(
     `_Last checked: ${formatUtcTimestamp(state.checkedAt)} \xB7 ${completenessNote} \xB7 Comment \`/truce\` to refresh (resolving a thread alone does not re-trigger GitHub Actions)._`
@@ -9319,6 +9344,7 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
         nodes {
           requestedReviewer {
             ... on User { login }
+            ... on Bot { login }
             ... on Team { slug }
           }
         }

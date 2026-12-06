@@ -13,6 +13,21 @@ export function normalizeBotLogin(login: string): string {
   return norm === "copilot" ? "copilot-pull-request-reviewer" : norm;
 }
 
+export function isCopilotReviewer(login: string): boolean {
+  return normalizeBotLogin(login) === "copilot-pull-request-reviewer";
+}
+
+/**
+ * True for a bot review that only reports it could not review the PR (quota, rate limit, failure),
+ * e.g. Copilot's "Copilot was unable to review this pull request because ...". Such a review is
+ * not a review round: counting it would report "nothing blocking" before any AI read the code.
+ */
+export function isBotReviewFailureNotice(body: string): boolean {
+  return /\b(?:unable to (?:review|generate a review)|could(?: not|n't) review|failed to review|review (?:failed|was skipped)|insufficient (?:remaining )?quota|rate limit (?:exceeded|reached))\b/i.test(
+    body,
+  );
+}
+
 /**
  * Removes every `<details>` block, nested ones included (CodeRabbit nests "Prompt for AI agents"
  * inside "Committable suggestion"): a lazy regex would stop at the inner `</details>` and leave the

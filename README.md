@@ -54,7 +54,7 @@ name: PR Truce
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, review_requested]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
@@ -86,6 +86,8 @@ jobs:
 Push it, then comment `/truce` on any open PR. Your first summary appears in seconds.
 
 Prefer a generator? `npx pr-truce init` writes the workflow and a commented `.github/pr-truce.yml` for you (`--defer` and `--mode gate` turn on the extras).
+
+**Using Copilot code review?** GitHub holds workflow runs that Copilot triggers until someone clicks *Approve and run workflows*, so its review won't refresh the summary on its own. The summary reminds you; comment `/truce` after Copilot posts.
 
 **Turn on the merge gate** when you're ready: set `mode: gate` in `.github/pr-truce.yml`, uncomment `checks: write`, and require **`PR Truce Gate`** in your branch protection rules. It passes as soon as the Must-fix list is empty, even with nits still open.
 

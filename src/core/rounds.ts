@@ -6,6 +6,7 @@ import type {
   TruceConfig,
 } from "./types.js";
 import { isBotAccount, isKnownBot } from "./classifier.js";
+import { isBotReviewFailureNotice } from "./ai-adapters.js";
 
 function toMs(iso: string): number {
   const ms = Date.parse(iso);
@@ -47,13 +48,21 @@ function buildPushTimestamps(pr: PullRequestSnapshot): Array<{ at: string; ms: n
  * (and bots) has reviewed or commented on a thread. Typical for a solo repo with an AI reviewer,
  * where the AI's reviews are the review rounds and nobody else will ever "sign off".
  */
+/** Requested reviewers other than the author, without AI bots (Copilot can be a requested reviewer). */
+export function humanRequestedReviewers(pr: PullRequestSnapshot, config: TruceConfig): string[] {
+  const authorLower = pr.authorLogin.toLowerCase();
+  return pr.requestedReviewers.filter(
+    (r) => r.toLowerCase() !== authorLower && !isBotAccount(r, false) && !isKnownBot(r, false, config),
+  );
+}
+
 export function isSoloReviewPr(pr: PullRequestSnapshot, config: TruceConfig): boolean {
   const authorLower = pr.authorLogin.toLowerCase();
   const isHuman = (login: string, isBot: boolean) =>
     login.toLowerCase() !== authorLower &&
     !isBotAccount(login, isBot) &&
     !isKnownBot(login, isBot, config);
-  if (pr.requestedReviewers.some((r) => r.toLowerCase() !== authorLower)) return false;
+  if (humanRequestedReviewers(pr, config).length > 0) return false;
   if (pr.reviews.some((r) => isHuman(r.authorLogin, r.authorIsBot))) return false;
   return !pr.threads.some((t) => t.comments.some((c) => isHuman(c.authorLogin, c.authorIsBot)));
 }
@@ -77,6 +86,14 @@ export function computeRoundMilestones(
     if (review.authorLogin.toLowerCase() === authorLower) continue;
     if (review.state === "PENDING" || review.state === "DISMISSED") continue;
     if (!countsAsReviewer(review.authorLogin, review.authorIsBot)) {
+      continue;
+    }
+    // A bot review that only says it could not review (e.g. Copilot out of quota) is not a round.
+    if (
+      fromAiReviewers &&
+      isBotReviewFailureNotice(review.body) &&
+      !pr.threads.some((t) => t.comments.some((c) => c.reviewId === review.id))
+    ) {
       continue;
     }
     feedbackEvents.push({
@@ -276,9 +293,7 @@ export function computeAttentionState(
   }
 
   const humanReviewers = Array.from(humanReviewersSet);
-  const requestedReviewers = pr.requestedReviewers.filter(
-    (r) => r.toLowerCase() !== authorLower,
-  );
+  const requestedReviewers = humanRequestedReviewers(pr, config);
   const pendingRequestedReviewers = requestedReviewers.filter(
     (r) => latestDecisionByReviewer.get(r.toLowerCase())?.state !== "APPROVED",
   );
