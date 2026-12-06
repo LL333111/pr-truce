@@ -11215,7 +11215,8 @@ Usage:
   pr-truce demo [options]                   Run an offline showcase (audit + dashboard + distill)
 
 Audit Options:
-  --limit <n>          Number of recent PRs to analyze (default: 30)
+  --limit <n>          Number of recent PRs to analyze (default: 30, or 100 with --since)
+  --since <when>       Only PRs created in a window: 30d, 2w, or a date like 2026-11-01
   --max-rounds <n>     Ping-pong threshold in rounds (default: repo config or 3)
   --format <type>      Output format: terminal | markdown | svg | json (default: terminal)
   --theme <mode>       SVG card theme: dark | light (default: dark)
@@ -11224,7 +11225,8 @@ Audit Options:
   --no-color           Disable ANSI colors in terminal output
 
 Distill Options:
-  --limit <n>          Number of recent PRs to scan (default: 50)
+  --limit <n>          Number of recent PRs to scan (default: 50, or 100 with --since)
+  --since <when>       Only PRs created in a window: 30d, 2w, or a date like 2026-11-01
   --min-occurrences <n> Minimum times a pattern must appear (default: 2)
   --target <format>    Target format: review-md | claude-md | cursor-rules (default: review-md)
   --include-bots       Include AI/bot comments when distilling rules
@@ -11279,6 +11281,27 @@ function parsePositiveInt(raw, fallback) {
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
 }
+function parseSince(raw, now = Date.now()) {
+  if (raw === void 0) return void 0;
+  const value = typeof raw === "string" ? raw.trim() : "";
+  const rel = value.match(/^(\d+)\s*([dw])$/i);
+  if (rel && Number(rel[1]) > 0) {
+    const days = Number(rel[1]) * (rel[2].toLowerCase() === "w" ? 7 : 1);
+    return now - days * 24 * 60 * 60 * 1e3;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const ms = Date.parse(`${value}T00:00:00Z`);
+    if (!Number.isNaN(ms)) return ms;
+  }
+  throw new Error(`Invalid --since value '${typeof raw === "string" ? raw : ""}'. Use e.g. 30d, 2w, or 2026-11-01.`);
+}
+function filterPrsSince(prs, cutoffMs) {
+  if (cutoffMs === void 0) return prs;
+  return prs.filter((pr) => Date.parse(pr.createdAt) >= cutoffMs);
+}
+function describeSince(cutoffMs) {
+  return `created since ${new Date(cutoffMs).toISOString().slice(0, 10)}`;
+}
 function parseArgs(argv) {
   const args = argv.slice(2);
   const command = args[0] ?? "help";
@@ -11319,7 +11342,8 @@ function parseRepoSlug(slug) {
 }
 async function runAudit(target, flags) {
   const { owner, repo } = parseRepoSlug(target);
-  const limit = parsePositiveInt(flags.limit, 30);
+  const since = parseSince(flags.since);
+  const limit = parsePositiveInt(flags.limit, since === void 0 ? 30 : 100);
   const maxRoundsFlag = flags["max-rounds"];
   const explicitMaxRounds = typeof maxRoundsFlag === "string" ? parsePositiveInt(maxRoundsFlag, 0) : void 0;
   const format = String(flags.format ?? "terminal").toLowerCase();
@@ -11334,11 +11358,14 @@ async function runAudit(target, flags) {
     );
   }
   const client = new GitHubClient({ token });
-  console.error(`Auditing up to ${limit} recent PRs in ${owner}/${repo}...`);
-  const [prs, repoConfigRaw] = await Promise.all([
+  console.error(
+    `Auditing up to ${limit} recent PRs${since === void 0 ? "" : ` ${describeSince(since)}`} in ${owner}/${repo}...`
+  );
+  const [fetchedPrs, repoConfigRaw] = await Promise.all([
     client.fetchRecentPullRequests(owner, repo, limit),
     client.fetchFileContent(owner, repo, ".github/pr-truce.yml").catch(() => null)
   ]);
+  const prs = filterPrsSince(fetchedPrs, since);
   let config = repoConfigRaw ? parseConfigYaml(repoConfigRaw) : mergeConfig();
   if (explicitMaxRounds && Number.isFinite(explicitMaxRounds) && explicitMaxRounds >= 1) {
     config = { ...config, max_rounds: explicitMaxRounds };
@@ -11371,7 +11398,8 @@ function parseDistillTarget(raw) {
 }
 async function runDistill(target, flags) {
   const { owner, repo } = parseRepoSlug(target);
-  const limit = parsePositiveInt(flags.limit, 50);
+  const since = parseSince(flags.since);
+  const limit = parsePositiveInt(flags.limit, since === void 0 ? 50 : 100);
   const minOccurrences = parsePositiveInt(flags["min-occurrences"], 2);
   const includeBots = flags["include-bots"] === true;
   const trustedAuthorsOnly = flags["include-external"] !== true;
@@ -11380,8 +11408,10 @@ async function runDistill(target, flags) {
   const force = flags.force === true;
   const token = resolveToken();
   const client = new GitHubClient({ token });
-  console.error(`Scanning up to ${limit} recent PRs in ${owner}/${repo} for recurring review rules...`);
-  const prs = await client.fetchRecentPullRequests(owner, repo, limit);
+  console.error(
+    `Scanning up to ${limit} recent PRs${since === void 0 ? "" : ` ${describeSince(since)}`} in ${owner}/${repo} for recurring review rules...`
+  );
+  const prs = filterPrsSince(await client.fetchRecentPullRequests(owner, repo, limit), since);
   const report = distillRulesFromPrs(`${owner}/${repo}`, prs, {
     minOccurrences,
     includeBots,
@@ -11520,6 +11550,8 @@ if (isDirectEntrypoint()) {
   });
 }
 export {
+  filterPrsSince,
   parseArgs,
-  parsePositiveInt
+  parsePositiveInt,
+  parseSince
 };

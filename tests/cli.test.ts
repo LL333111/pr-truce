@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseArgs, parsePositiveInt } from "../src/cli/index.js";
+import { filterPrsSince, parseArgs, parsePositiveInt, parseSince } from "../src/cli/index.js";
 
 describe("CLI argument parsing", () => {
   it("handles boolean flags placed before positional repository slug", () => {
@@ -30,5 +30,26 @@ describe("CLI argument parsing", () => {
     expect(parsePositiveInt("abc", 30)).toBe(30);
     expect(parsePositiveInt(true, 30)).toBe(30);
     expect(parsePositiveInt(undefined, 30)).toBe(30);
+  });
+
+  it("parses --since as a relative window or a calendar date, and rejects anything else", () => {
+    const now = Date.parse("2026-12-06T12:00:00Z");
+    expect(parseSince(undefined, now)).toBeUndefined();
+    expect(parseSince("30d", now)).toBe(Date.parse("2026-11-06T12:00:00Z"));
+    expect(parseSince("2w", now)).toBe(Date.parse("2026-11-22T12:00:00Z"));
+    expect(parseSince("2026-11-01", now)).toBe(Date.parse("2026-11-01T00:00:00Z"));
+    for (const bad of ["30", "0d", "last month", "2026-13-45x", true] as const) {
+      expect(() => parseSince(bad, now)).toThrow(/Invalid --since/);
+    }
+  });
+
+  it("filters PRs by creation time", () => {
+    const prs = [
+      { number: 1, createdAt: "2026-10-01T00:00:00Z" },
+      { number: 2, createdAt: "2026-11-15T00:00:00Z" },
+      { number: 3, createdAt: "2026-12-01T00:00:00Z" },
+    ];
+    expect(filterPrsSince(prs, undefined).map((p) => p.number)).toEqual([1, 2, 3]);
+    expect(filterPrsSince(prs, Date.parse("2026-11-15T00:00:00Z")).map((p) => p.number)).toEqual([2, 3]);
   });
 });

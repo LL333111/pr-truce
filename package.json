@@ -19,7 +19,7 @@
   "author": "LL333111",
   "repository": {
     "type": "git",
-    "url": "https://github.com/LL333111/pr-truce.git"
+    "url": "git+https://github.com/LL333111/pr-truce.git"
   },
   "homepage": "https://github.com/LL333111/pr-truce#readme",
   "bugs": {
@@ -27,7 +27,7 @@
   },
   "type": "module",
   "bin": {
-    "pr-truce": "./dist/cli/index.js"
+    "pr-truce": "dist/cli/index.js"
   },
   "exports": {
     ".": "./dist/core/index.js"

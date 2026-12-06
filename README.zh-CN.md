@@ -173,7 +173,7 @@ Longest Review Loops (Top 3)
   #83     6 rounds    1.5d   24 comments  refactor(auth): unify tenant token checks...
 ```
 
-可导出 Markdown（`--format markdown`）或可分享的 SVG 卡片（`--format svg --out audit.svg`），也可以离线跑 `npx pr-truce demo`。
+用 `--since 30d`（或 `2026-11-01` 这样的日期）只看某段时间。可导出 Markdown（`--format markdown`）或可分享的 SVG 卡片（`--format svg --out audit.svg`），也可以离线跑 `npx pr-truce demo`。
 
 再把团队反复提的意见提炼成 AI 工具会遵守的规则文件：
 
