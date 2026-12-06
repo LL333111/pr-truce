@@ -1,6 +1,6 @@
 {
   "name": "pr-truce",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Turn AI and human PR review comments into one Must-fix list. Reads CodeRabbit, Gemini, Copilot and Cursor severity, folds nits, /defer to issues. Zero-server GitHub Action + audit CLI.",
   "keywords": [
     "github-action",

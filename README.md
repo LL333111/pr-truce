@@ -78,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: LL333111/pr-truce@v0.3.0
+      - uses: LL333111/pr-truce@v0.3.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
