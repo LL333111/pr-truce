@@ -23,6 +23,15 @@ describe("CLI argument parsing", () => {
     expect(distill.flags.force).toBe(true);
   });
 
+  it("reads --help and -h after a subcommand so `init --help` never writes files", () => {
+    expect(parseArgs(["node", "pr-truce", "init", "--help"]).flags.help).toBe(true);
+    expect(parseArgs(["node", "pr-truce", "init", "-h"]).flags.help).toBe(true);
+    const audit = parseArgs(["node", "pr-truce", "audit", "-h", "acme/demo"]);
+    expect(audit.flags.help).toBe(true);
+    expect(audit.target).toBe("acme/demo");
+    expect(parseArgs(["node", "pr-truce", "init"]).flags.help).toBeUndefined();
+  });
+
   it("validates positive integers and rejects 0, negative numbers, and NaN", () => {
     expect(parsePositiveInt("25", 30)).toBe(25);
     expect(parsePositiveInt("0", 30)).toBe(30);

@@ -35,6 +35,10 @@ function formatNextLine(state: ConvergenceState): string {
     case "draft":
       return `**Next:** Draft (${mentions}) — _Mark ready for review when you want reviewers notified_`;
     case "ready":
+      // Nobody (not even an AI reviewer) has reviewed yet: nothing blocks, but don't call it ready.
+      if (state.soloReview && state.currentRound === 0) {
+        return `**Next:** Nothing blocking yet (${mentions}) — _No reviews yet; this summary updates when an AI reviewer posts_`;
+      }
       return `**Next:** Ready to merge (${mentions}) — _${reason}_`;
     case "author": {
       const handoff =
@@ -204,6 +208,15 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
   if (state.aiSuppressedThreads.length > 0) {
     lines.push(
       `_AI bot policy capped **${state.aiSuppressedThreads.length}** non-critical bot comment(s) after Round ${config.ai_bot_policy.max_rounds}._`,
+    );
+    lines.push("");
+  }
+
+  // GitHub holds workflow runs that Copilot triggers until someone approves them, so Copilot's
+  // review alone will not refresh this comment.
+  if (state.copilotReviewPending) {
+    lines.push(
+      "> Copilot review requested. GitHub holds workflow runs that Copilot triggers for approval, so after it posts, comment `/truce` (or click **Approve and run workflows**) to refresh this summary.",
     );
     lines.push("");
   }

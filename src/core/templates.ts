@@ -25,7 +25,7 @@ export function renderWorkflowTemplate(options: InitTemplateOptions = {}): strin
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, review_requested]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:

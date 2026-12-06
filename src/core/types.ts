@@ -241,6 +241,8 @@ export interface ConvergenceState {
   bodyOnlyChangeRequests: ReviewSnapshot[];
   /** No human reviewer involved (solo repo + AI reviewers): AI reviews define rounds, nobody to wait on. */
   soloReview: boolean;
+  /** Copilot is a requested reviewer that has not reviewed yet (its review cannot re-trigger the workflow on its own). */
+  copilotReviewPending: boolean;
   statusHeadline: string;
   circuitBreaker: CircuitBreakerState;
   gate: GateVerdict;

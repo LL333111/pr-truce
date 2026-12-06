@@ -54,7 +54,7 @@ name: PR Truce
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, review_requested]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
@@ -86,6 +86,8 @@ jobs:
 推上去，在任意打开的 PR 下评论 `/truce`，几秒后就能看到第一份摘要。
 
 想一键生成？`npx pr-truce init` 会帮你写好 workflow 和带注释的 `.github/pr-truce.yml`（加 `--defer`、`--mode gate` 开启进阶功能）。
+
+**用 Copilot 代码审查？** GitHub 会扣住由 Copilot 触发的 workflow 运行，要有人点 *Approve and run workflows* 才会跑，所以 Copilot 审查完摘要不会自动刷新。摘要里会提醒你：Copilot 发完审查后评论 `/truce` 即可。
 
 **准备好了就打开合并门禁**：在 `.github/pr-truce.yml` 设 `mode: gate`，取消 `checks: write` 的注释，并在分支保护规则里勾选 **`PR Truce Gate`**。Must fix 清单一清空它就通过，nit 没处理也不影响。
 

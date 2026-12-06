@@ -363,7 +363,10 @@ describe("evaluateConvergence", () => {
 
     expect(state.soloReview).toBe(true);
     expect(dashboard).toContain("### PR Truce · No reviews yet");
-    expect(dashboard).toContain("**Next:** Ready to merge (`@alice`) — _No reviewer requested and nothing blocking_");
+    expect(dashboard).toContain(
+      "**Next:** Nothing blocking yet (`@alice`) — _No reviews yet; this summary updates when an AI reviewer posts_",
+    );
+    expect(dashboard).not.toContain("Ready to merge");
     expect(dashboard).not.toContain("TBD");
     expect(dashboard).not.toContain("Gate passing");
     expect(dashboard).not.toContain("Round 0/3");
@@ -985,6 +988,48 @@ describe("evaluateConvergence", () => {
     );
     expect(team.soloReview).toBe(false);
     expect(team.currentRound).toBe(0);
+  });
+
+  it("does not count a bot's 'unable to review' notice as a review round", () => {
+    const failed = evaluateConvergence(
+      basePr({
+        requestedReviewers: [],
+        reviews: [
+          {
+            id: "r-copilot",
+            authorLogin: "copilot-pull-request-reviewer",
+            authorIsBot: true,
+            state: "COMMENTED",
+            submittedAt: "2026-11-20T09:10:00Z",
+            body: "Copilot was unable to review this pull request because the user who requested the review has insufficient remaining quota.",
+            commitOid: "c1",
+          },
+        ],
+        threads: [],
+      }),
+      DEFAULT_CONFIG,
+    );
+    expect(failed.soloReview).toBe(true);
+    expect(failed.currentRound).toBe(0);
+    expect(failed.statusHeadline).toBe("### PR Truce · No reviews yet");
+    expect(renderDashboard(failed, DEFAULT_CONFIG)).not.toContain("Ready to merge");
+  });
+
+  it("keeps solo mode when Copilot is the requested reviewer and tells the author to refresh after it reviews", () => {
+    const pending = evaluateConvergence(
+      basePr({ requestedReviewers: ["Copilot"], reviews: [], threads: [] }),
+      DEFAULT_CONFIG,
+    );
+    expect(pending.soloReview).toBe(true);
+    expect(pending.copilotReviewPending).toBe(true);
+    expect(pending.attention.actors).not.toContain("Copilot");
+    const dash = renderDashboard(pending, DEFAULT_CONFIG);
+    expect(dash).toContain("Copilot review requested");
+    expect(dash).toContain("comment `/truce`");
+
+    const noCopilot = evaluateConvergence(basePr({ requestedReviewers: [], reviews: [], threads: [] }), DEFAULT_CONFIG);
+    expect(noCopilot.copilotReviewPending).toBe(false);
+    expect(renderDashboard(noCopilot, DEFAULT_CONFIG)).not.toContain("Copilot review requested");
   });
 });
 

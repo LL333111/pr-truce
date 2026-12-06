@@ -22,6 +22,7 @@ import {
   isSoloReviewPr,
   resolveThreadOriginRound,
 } from "./rounds.js";
+import { isCopilotReviewer } from "./ai-adapters.js";
 
 const SYNC_RESOLVED_RE = /(?:^|\r?\n)\s*\/sync-resolved(?:\s+(.*))?/i;
 const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -462,6 +463,7 @@ export function evaluateConvergence(
     activeChangeRequests,
     bodyOnlyChangeRequests,
     soloReview,
+    copilotReviewPending: pr.requestedReviewers.some(isCopilotReviewer),
     statusHeadline,
     circuitBreaker,
     gate,

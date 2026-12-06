@@ -56,6 +56,7 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
         nodes {
           requestedReviewer {
             ... on User { login }
+            ... on Bot { login }
             ... on Team { slug }
           }
         }
