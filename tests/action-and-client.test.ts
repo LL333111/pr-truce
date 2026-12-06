@@ -500,6 +500,7 @@ describe("runAction modes and reliable /defer", () => {
 
     const outputs = readFileSync(outputPath, "utf8");
     expect(outputs).toContain("blocking-count=1");
+    expect(outputs).toContain("ai-suggestion-count=0");
     expect(outputs).toContain("data-complete=true");
   });
 

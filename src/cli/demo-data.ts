@@ -7,7 +7,7 @@ import type { PullRequestSnapshot } from "../core/types.js";
 export function buildDemoPullRequests(): PullRequestSnapshot[] {
   const base = "acme/payments-api";
 
-  // PR #412 — The infamous 6-round ping-pong PR with scope creep, AI nits, and a 5-reply thread
+  // PR #412 — The infamous 6-round ping-pong PR with AI nits, and a 5-reply thread
   const pr412: PullRequestSnapshot = {
     owner: "acme",
     repo: "payments-api",
@@ -22,11 +22,11 @@ export function buildDemoPullRequests(): PullRequestSnapshot[] {
     labels: [],
     requestedReviewers: ["jordan"],
     commits: [
-      { sha: "c1", committedAt: "2026-11-18T09:05:00Z", authorLogin: "alex", changedFiles: ["src/webhooks/retry.ts", "src/webhooks/handler.ts"] },
-      { sha: "c2", committedAt: "2026-11-18T14:00:00Z", authorLogin: "alex", changedFiles: ["src/webhooks/retry.ts"] },
-      { sha: "c3", committedAt: "2026-11-19T10:30:00Z", authorLogin: "alex", changedFiles: ["src/webhooks/retry.ts"] },
-      { sha: "c4", committedAt: "2026-11-20T11:00:00Z", authorLogin: "alex", changedFiles: ["src/webhooks/retry.ts"] },
-      { sha: "c5", committedAt: "2026-11-21T15:00:00Z", authorLogin: "alex", changedFiles: ["src/webhooks/retry.ts"] },
+      { sha: "c1", committedAt: "2026-11-18T09:05:00Z", authorLogin: "alex" },
+      { sha: "c2", committedAt: "2026-11-18T14:00:00Z", authorLogin: "alex" },
+      { sha: "c3", committedAt: "2026-11-19T10:30:00Z", authorLogin: "alex" },
+      { sha: "c4", committedAt: "2026-11-20T11:00:00Z", authorLogin: "alex" },
+      { sha: "c5", committedAt: "2026-11-21T15:00:00Z", authorLogin: "alex" },
     ],
     reviews: [
       { id: "r1", authorLogin: "jordan", authorIsBot: false, state: "CHANGES_REQUESTED", submittedAt: "2026-11-18T11:00:00Z", body: "Left a few comments." },

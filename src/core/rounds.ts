@@ -282,35 +282,61 @@ export function computeAttentionState(
   const pendingRequestedReviewers = requestedReviewers.filter(
     (r) => latestDecisionByReviewer.get(r.toLowerCase())?.state !== "APPROVED",
   );
+  const loginByLower = new Map(humanReviewers.map((r) => [r.toLowerCase(), r]));
+
+  // Who re-reviews: whoever asked for the changes comes first, then whoever left the open must-fix
+  // threads, then reviewers still waiting to be heard from.
+  const changeRequesters = Array.from(latestDecisionByReviewer.entries())
+    .filter(([, d]) => d.state === "CHANGES_REQUESTED")
+    .map(([key]) => loginByLower.get(key) ?? key);
+  const blockingThreadOwners = unresolvedBlocking
+    .map((ct) => ct.thread.comments[0])
+    .filter(
+      (c): c is NonNullable<typeof c> =>
+        Boolean(c) &&
+        c!.authorLogin.toLowerCase() !== authorLower &&
+        !isBotAccount(c!.authorLogin, c!.authorIsBot) &&
+        !isKnownBot(c!.authorLogin, c!.authorIsBot, config),
+    )
+    .map((c) => c.authorLogin);
+  const uniqueLogins = (logins: string[]) => {
+    const seen = new Set<string>();
+    return logins.filter((l) => !seen.has(l.toLowerCase()) && Boolean(seen.add(l.toLowerCase())));
+  };
+  const accountable = uniqueLogins([...changeRequesters, ...blockingThreadOwners]);
   const candidateReviewers =
-    pendingRequestedReviewers.length > 0
-      ? pendingRequestedReviewers
-      : requestedReviewers.length > 0
-        ? requestedReviewers
-        : humanReviewers.length > 0
-          ? humanReviewers
-          : [];
+    accountable.length > 0
+      ? accountable
+      : pendingRequestedReviewers.length > 0
+        ? pendingRequestedReviewers
+        : requestedReviewers.length > 0
+          ? requestedReviewers
+          : humanReviewers.length > 0
+            ? humanReviewers
+            : [];
 
-  const hasHumanApproval = Array.from(latestDecisionByReviewer.values()).some(
+  const approvalCount = Array.from(latestDecisionByReviewer.values()).filter(
     (r) => r.state === "APPROVED",
-  );
-  const hasActiveRequestChanges = Array.from(latestDecisionByReviewer.values()).some(
-    (r) => r.state === "CHANGES_REQUESTED",
-  );
+  ).length;
+  const hasEnoughApprovals = approvalCount >= config.required_approvals;
+  const hasActiveRequestChanges = changeRequesters.length > 0;
 
-  // Ready to merge if approved, no unresolved blocking or triage threads, no active REQUEST_CHANGES,
-  // and no pending re-requested reviewers
+  // Ready to merge once enough reviewers approved, with no unresolved blocking or triage threads and
+  // no active REQUEST_CHANGES. Requested reviewers who never reviewed don't hold it up (teams often
+  // request two people and merge on one approval); they are named as optional.
   if (
-    hasHumanApproval &&
+    hasEnoughApprovals &&
     unresolvedBlocking.length === 0 &&
     unresolvedNeedsTriage.length === 0 &&
-    !hasActiveRequestChanges &&
-    pendingRequestedReviewers.length === 0
+    !hasActiveRequestChanges
   ) {
+    const optional = pendingRequestedReviewers.map((r) => `\`@${r}\``).join(", ");
     return {
       waitingOn: "ready",
       actors: [pr.authorLogin],
-      reason: "Approved with 0 blocking items remaining",
+      reason: optional
+        ? `Approved with 0 blocking items remaining (also requested, optional: ${optional})`
+        : "Approved with 0 blocking items remaining",
     };
   }
 
@@ -415,6 +441,9 @@ export function computeAttentionState(
   return {
     waitingOn: "reviewer",
     actors: candidateReviewers,
-    reason: "Waiting on reviewer sign-off",
+    reason:
+      config.required_approvals > 1
+        ? `Waiting on reviewer sign-off (${approvalCount}/${config.required_approvals} approvals)`
+        : "Waiting on reviewer sign-off",
   };
 }

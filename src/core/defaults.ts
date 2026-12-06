@@ -5,6 +5,7 @@ export const DEFAULT_CONFIG: TruceConfig = {
   max_rounds: 3,
   max_thread_replies: 4,
   lock_contract_round: 1,
+  required_approvals: 1,
   classification: {
     unlabeled_mode: "triage",
     blocking_prefixes: [
@@ -39,6 +40,7 @@ export const DEFAULT_CONFIG: TruceConfig = {
     downgrade_nits: true,
     max_rounds: 2,
     unrated: "collapse",
+    medium: "collapse",
     known_bots: [
       "coderabbitai[bot]",
       "cursor[bot]",
@@ -131,6 +133,7 @@ export function mergeConfig(partial?: DeepPartial<TruceConfig> | null): TruceCon
     max_rounds: asNumber(input.max_rounds, DEFAULT_CONFIG.max_rounds, 1),
     max_thread_replies: asNumber(input.max_thread_replies, DEFAULT_CONFIG.max_thread_replies, 2),
     lock_contract_round: asNumber(input.lock_contract_round, DEFAULT_CONFIG.lock_contract_round, 1),
+    required_approvals: asNumber(input.required_approvals, DEFAULT_CONFIG.required_approvals, 1),
     classification: {
       unlabeled_mode: unlabeledMode,
       blocking_prefixes: asStringArray(
@@ -157,6 +160,10 @@ export function mergeConfig(partial?: DeepPartial<TruceConfig> | null): TruceCon
         input.ai_bot_policy?.unrated === "needs_triage" || input.ai_bot_policy?.unrated === "collapse"
           ? input.ai_bot_policy.unrated
           : DEFAULT_CONFIG.ai_bot_policy.unrated,
+      medium:
+        input.ai_bot_policy?.medium === "needs_triage" || input.ai_bot_policy?.medium === "collapse"
+          ? input.ai_bot_policy.medium
+          : DEFAULT_CONFIG.ai_bot_policy.medium,
     },
     defer: {
       enabled: asBoolean(input.defer?.enabled, DEFAULT_CONFIG.defer.enabled),

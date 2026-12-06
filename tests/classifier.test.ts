@@ -639,7 +639,18 @@ describe("classifyThread", () => {
       1,
       DEFAULT_CONFIG,
     );
-    expect(geminiMedium.severity).toBe("needs_triage");
+    // medium is most of Gemini's output: folded into AI suggestions by default, opt back into triage
+    expect(geminiMedium.severity).toBe("non_blocking");
+    expect(geminiMedium.label).toBe("ai-medium");
+    const geminiMediumTriage = classifyThread(
+      makeThread("![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nCheck timeout handling.", {
+        author: "gemini-code-assist[bot]",
+        isBot: true,
+      }),
+      1,
+      mergeConfig({ ai_bot_policy: { medium: "needs_triage" } }),
+    );
+    expect(geminiMediumTriage.severity).toBe("needs_triage");
 
     const geminiLow = classifyThread(
       makeThread("![low](https://www.gstatic.com/codereviewagent/low-priority.svg)\n\nUnused import.", {
@@ -773,5 +784,25 @@ describe("classifyThread", () => {
     expect(acceptedByActionBot.severity).toBe("non_blocking");
     expect(acceptedByActionBot.isDeferred).toBe(true);
     expect(acceptedByActionBot.deferredIssueNumber).toBe(124);
+  });
+
+  it("strips nested <details> blocks completely when building summaries", () => {
+    const body = [
+      "<details>",
+      "<summary>📝 Committable suggestion</summary>",
+      "",
+      "<details>",
+      "<summary>🤖 Prompt for AI Agents</summary>",
+      "In src/a.ts around line 3, fix it.",
+      "</details>",
+      "",
+      "Leftover tail of the outer block.",
+      "</details>",
+      "",
+      "Real finding: the cache key ignores the tenant id.",
+    ].join("\n");
+    expect(extractSummary(body)).toBe("Real finding: the cache key ignores the tenant id.");
+    // An unclosed block still swallows the rest
+    expect(extractSummary("Top line.\n<details><summary>x</summary>\nhidden")).toBe("Top line.");
   });
 });

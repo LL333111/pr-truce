@@ -11,6 +11,7 @@ import type {
 import {
   classifyThread,
   DEFER_ERROR_MARKER,
+  isAiSuggestionLabel,
   isBotAccount,
   isKnownBot,
   stripQuotedAndFenced,
@@ -83,6 +84,27 @@ function findLatestSyncResolution(
   return latest;
 }
 
+/** Latest APPROVED / CHANGES_REQUESTED review per non-author human reviewer (keyed by lowercase login). */
+function latestHumanDecisions(
+  pr: PullRequestSnapshot,
+  config: TruceConfig,
+): Map<string, { review: ReviewSnapshot; at: number }> {
+  const authorLower = pr.authorLogin.toLowerCase();
+  const latest = new Map<string, { review: ReviewSnapshot; at: number }>();
+  for (const r of pr.reviews) {
+    if (r.authorLogin.toLowerCase() === authorLower) continue;
+    if (isBotAccount(r.authorLogin, r.authorIsBot) || isKnownBot(r.authorLogin, r.authorIsBot, config)) {
+      continue;
+    }
+    if (r.state !== "APPROVED" && r.state !== "CHANGES_REQUESTED") continue;
+    const ms = toMs(r.submittedAt);
+    const key = r.authorLogin.toLowerCase();
+    const prev = latest.get(key);
+    if (!prev || ms >= prev.at) latest.set(key, { review: r, at: ms });
+  }
+  return latest;
+}
+
 /**
  * Evaluates the full PR convergence state machine cleanly without any I/O.
  */
@@ -100,42 +122,45 @@ export function evaluateConvergence(
   };
   const checkedAt = pr.fetchedAt ?? new Date().toISOString();
 
-  // Determine which files were modified AFTER lock_contract_round started (only used when commit-level changedFiles exist)
-  const lockMilestone = milestones.find((m) => m.round === config.lock_contract_round);
-  const lockMs = lockMilestone ? toMs(lockMilestone.startedAt) : null;
-  const filesModifiedAfterLock = new Set<string>();
-  let hasCommitFileData = false;
-
-  if (lockMs !== null) {
-    for (const commit of pr.commits) {
-      if (toMs(commit.committedAt) > lockMs && commit.changedFiles && commit.changedFiles.length > 0) {
-        hasCommitFileData = true;
-        for (const f of commit.changedFiles) {
-          filesModifiedAfterLock.add(f);
-        }
-      }
-    }
-  }
+  const authorLower = pr.authorLogin.toLowerCase();
+  const latestDecisiveReviewByReviewer = latestHumanDecisions(pr, config);
 
   // Classify every review thread
-  const classifiedThreads: ClassifiedThread[] = pr.threads.map((thread) => {
-    const root = thread.comments[0];
+  const classifiedThreads: ClassifiedThread[] = pr.threads.map((rawThread) => {
+    const root = rawThread.comments[0];
     const originRound = root
       ? resolveThreadOriginRound(root.createdAt, milestones)
       : Math.max(1, currentRound);
 
-    const cls = classifyThread(thread, originRound, config, pr.authorLogin, options);
+    const cls = classifyThread(rawThread, originRound, config, pr.authorLogin, options);
+
+    // Many teams approve instead of clicking "Resolve conversation". A human reviewer's thread counts
+    // as settled once that same reviewer approves after their own last comment in it.
+    let resolvedByApproval: string | undefined;
+    if (root && !rawThread.isResolved && !cls.isDeferred && cls.severity !== "non_blocking") {
+      const reviewerLower = root.authorLogin.toLowerCase();
+      const decision = latestDecisiveReviewByReviewer.get(reviewerLower);
+      if (
+        reviewerLower !== authorLower &&
+        !isBotAccount(root.authorLogin, root.authorIsBot) &&
+        decision?.review.state === "APPROVED"
+      ) {
+        const reviewerLastCommentMs = Math.max(
+          ...rawThread.comments
+            .filter((c) => c.authorLogin.toLowerCase() === reviewerLower)
+            .map((c) => toMs(c.createdAt)),
+        );
+        // Strictly later, and not submitted with the approval itself ("approve, but fix this first").
+        const postedWithApproval = rawThread.comments.some((c) => c.reviewId && c.reviewId === decision.review.id);
+        if (decision.at > reviewerLastCommentMs && !postedWithApproval) {
+          resolvedByApproval = decision.review.authorLogin;
+        }
+      }
+    }
+    const thread = resolvedByApproval ? { ...rawThread, isResolved: true } : rawThread;
     const isPostRoundOne = originRound > config.lock_contract_round;
     const isLockedContractItem =
       cls.severity === "blocking" && originRound <= config.lock_contract_round;
-
-    // Only flag untouched-file threads when commit-level changedFiles data is actually present
-    const isScopeCreep =
-      hasCommitFileData &&
-      isPostRoundOne &&
-      !thread.isResolved &&
-      !cls.isDeferred &&
-      !filesModifiedAfterLock.has(thread.path);
 
     const humanReplies = thread.comments.filter((c) => {
       const body = c.body ?? "";
@@ -166,12 +191,12 @@ export function evaluateConvergence(
       deferPending: cls.deferPending,
       isPostRoundOne,
       isLockedContractItem,
-      isScopeCreep,
       isPingPongThread,
       replyCount,
       humanReplyCount: humanReplies,
       summary: cls.summary,
       url: root?.url,
+      resolvedByApproval,
     };
   });
 
@@ -188,12 +213,11 @@ export function evaluateConvergence(
   const unresolvedNonBlockingAll = classifiedThreads.filter(
     (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred,
   );
-  const unresolvedAiUnrated = unresolvedNonBlockingAll.filter((t) => t.label === "ai-unrated");
-  const unresolvedNonBlocking = unresolvedNonBlockingAll.filter((t) => t.label !== "ai-unrated");
+  const unresolvedAiSuggestions = unresolvedNonBlockingAll.filter((t) => isAiSuggestionLabel(t.label));
+  const unresolvedNonBlocking = unresolvedNonBlockingAll.filter((t) => !isAiSuggestionLabel(t.label));
   const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const postRoundOneThreads = classifiedThreads.filter((t) => t.isPostRoundOne);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
-  const scopeCreepThreads = classifiedThreads.filter((t) => t.isScopeCreep);
   const pingPongThreads = classifiedThreads.filter((t) => t.isPingPongThread);
   const aiSuppressedThreads = classifiedThreads.filter((t) => t.suppressedByAiCap);
 
@@ -237,25 +261,6 @@ export function evaluateConvergence(
   }
 
   // Track active CHANGES_REQUESTED reviews (including body-only reviews with no inline threads)
-  const authorLower = pr.authorLogin.toLowerCase();
-  const latestDecisiveReviewByReviewer = new Map<string, { review: ReviewSnapshot; at: number }>();
-  for (const r of pr.reviews) {
-    if (r.authorLogin.toLowerCase() === authorLower) continue;
-    if (
-      isBotAccount(r.authorLogin, r.authorIsBot) ||
-      isKnownBot(r.authorLogin, r.authorIsBot, config)
-    ) {
-      continue;
-    }
-    if (r.state !== "APPROVED" && r.state !== "CHANGES_REQUESTED") continue;
-    const ms = toMs(r.submittedAt);
-    const key = r.authorLogin.toLowerCase();
-    const prev = latestDecisiveReviewByReviewer.get(key);
-    if (!prev || ms >= prev.at) {
-      latestDecisiveReviewByReviewer.set(key, { review: r, at: ms });
-    }
-  }
-
   const activeChangeRequests: ReviewSnapshot[] = [];
   for (const entry of latestDecisiveReviewByReviewer.values()) {
     if (entry.review.state === "CHANGES_REQUESTED") {
@@ -323,9 +328,9 @@ export function evaluateConvergence(
       `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`,
     );
   }
-  if (unresolvedAiUnrated.length > 0) {
+  if (unresolvedAiSuggestions.length > 0) {
     notes.push(
-      `${unresolvedAiUnrated.length} unrated AI ${unresolvedAiUnrated.length === 1 ? "suggestion" : "suggestions"}`,
+      `${unresolvedAiSuggestions.length} AI ${unresolvedAiSuggestions.length === 1 ? "suggestion" : "suggestions"} folded`,
     );
   }
   if (deferredThreads.length > 0) {
@@ -336,7 +341,13 @@ export function evaluateConvergence(
   let gateTitle: string;
   let gateSummary: string;
 
-  if (pr.isDraft) {
+  if (pr.isDraft && !completeness.complete) {
+    // The gate fails on incomplete data even for drafts, so the title must say why.
+    statusHeadline = "### PR Truce · Draft · Incomplete data";
+    gateTitle = `Incomplete PR data (${completeness.truncatedSections.join(", ")}) · Draft — comment /truce to retry`;
+    gateSummary =
+      "PR is in draft mode, and PR Truce could not fetch the full review history because one or more GitHub API sections were truncated. Comment `/truce` to retry before relying on this gate.";
+  } else if (pr.isDraft) {
     statusHeadline = "### PR Truce · Draft";
     gateTitle = blockingClear ? "Draft PR" : `${blockingCount} blocking item(s) left · Draft`;
     gateSummary = blockingClear
@@ -442,11 +453,10 @@ export function evaluateConvergence(
     resolvedBlocking,
     resolvedThreads,
     unresolvedNonBlocking,
-    unresolvedAiUnrated,
+    unresolvedAiSuggestions,
     deferredThreads,
     postRoundOneThreads,
     lockedContractItems,
-    scopeCreepThreads,
     pingPongThreads,
     aiSuppressedThreads,
     activeChangeRequests,

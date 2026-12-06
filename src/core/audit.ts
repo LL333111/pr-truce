@@ -42,7 +42,6 @@ export function generateAuditReport(
 
   let totalThreads = 0;
   let totalPostRoundOne = 0;
-  let totalScopeCreep = 0;
   let totalNonBlocking = 0;
   let totalPingPongThreads = 0;
   let totalAiBotThreads = 0;
@@ -54,7 +53,6 @@ export function generateAuditReport(
       (t) => t.originRound > config.lock_contract_round,
     );
     const postRoundOneCount = postRoundOneThreads.length;
-    const scopeCreepCount = state.scopeCreepThreads.length;
     const nonBlockingCount = state.classifiedThreads.filter(
       (t) => t.severity === "non_blocking",
     ).length;
@@ -79,7 +77,6 @@ export function generateAuditReport(
 
     totalThreads += state.classifiedThreads.length;
     totalPostRoundOne += postRoundOneCount;
-    totalScopeCreep += scopeCreepCount;
     totalNonBlocking += nonBlockingCount;
     totalPingPongThreads += pingPongCount;
     totalAiBotThreads += aiBotCount;
@@ -95,7 +92,6 @@ export function generateAuditReport(
       totalThreads: state.classifiedThreads.length,
       totalComments,
       postRoundOneThreads: postRoundOneCount,
-      scopeCreepThreads: scopeCreepCount,
       nonBlockingThreads: nonBlockingCount,
       pingPongThreads: pingPongCount,
       aiBotThreads: aiBotCount,
@@ -146,7 +142,6 @@ export function generateAuditReport(
     averageDaysOpen: avgDays,
     totalThreads,
     postRoundOnePct,
-    scopeCreepPct: pct(totalScopeCreep, totalThreads),
     nonBlockingPct: pct(totalNonBlocking, totalThreads),
     pingPongThreadPct: pct(totalPingPongThreads, totalThreads),
     aiBotThreadPct: pct(totalAiBotThreads, totalThreads),

@@ -22,6 +22,13 @@ export interface ClassificationResult {
 }
 
 export const DEFER_ERROR_MARKER = "<!-- pr-truce:defer-error -->";
+
+/** Labels of known-bot comments listed in the collapsed "AI suggestions" section (never block). */
+export const AI_SUGGESTION_UNRATED_LABEL = "ai-unrated";
+export const AI_SUGGESTION_MEDIUM_LABEL = "ai-medium";
+export function isAiSuggestionLabel(label: string | null): boolean {
+  return label === AI_SUGGESTION_UNRATED_LABEL || label === AI_SUGGESTION_MEDIUM_LABEL;
+}
 const DASHBOARD_COMMENT_MARKER = "<!-- pr-truce:dashboard -->";
 const DEFER_RECEIPT_RE = /<!--\s*pr-truce:deferred\s+issue=#(\d+)\s+url=(\S+)\s*-->/g;
 const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -620,6 +627,19 @@ export function classifyThread(
           suppressedByAiCap: false,
           summary,
         };
+      } else if (aiBadge?.severity === "needs_triage" && config.ai_bot_policy.medium === "collapse") {
+        // Bot rated it medium: most of a bot's comments land here, so list them with the AI suggestions
+        // instead of asking a human to confirm each. `/blocking` promotes one.
+        return {
+          severity: "non_blocking",
+          label: AI_SUGGESTION_MEDIUM_LABEL,
+          reason: `${aiBadge.reason.replace(/ — confirm if blocking$/, "")} — listed under AI suggestions; reply /blocking to promote`,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || undefined,
+          suppressedByAiCap: false,
+          summary,
+        };
       } else if (aiBadge?.severity === "needs_triage") {
         return {
           severity: "needs_triage",
@@ -636,7 +656,7 @@ export function classifyThread(
         // an authorized `/blocking` reply promotes it (handled by the override above).
         return {
           severity: "non_blocking",
-          label: "ai-unrated",
+          label: AI_SUGGESTION_UNRATED_LABEL,
           reason: "AI reviewer gave no severity rating — listed under AI suggestions (unrated); reply /blocking to promote",
           isBotOrigin: true,
           isDeferred: false,
