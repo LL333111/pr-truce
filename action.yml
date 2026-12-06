@@ -37,7 +37,9 @@ outputs:
   needs-triage-count:
     description: "Number of unresolved unlabeled review threads awaiting confirmation."
   non-blocking-count:
-    description: "Number of unresolved non-blocking / nit threads."
+    description: "Number of unresolved non-blocking / nit threads (not counting AI suggestions)."
+  ai-suggestion-count:
+    description: "Number of unresolved AI comments folded into the AI suggestions section (rated medium or unrated)."
   circuit-breaker-tripped:
     description: "Whether the review circuit breaker is currently tripped ('true' or 'false')."
   gate-passed:

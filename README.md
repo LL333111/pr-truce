@@ -120,8 +120,9 @@ On every PR update or review comment, `pr-truce` evaluates the full PR timeline 
 
 - **Three-tier honest classification:** Separates explicit **Must fix** items (`blocking:`, `bug:`, `security:`, `[P0]`/`[P1]`, `CHANGES_REQUESTED`, AI critical issues) from **Needs confirmation** (unlabeled human `COMMENTED` threads so real bugs are never silently hidden) and collapsible **Non-blocking / nits** (`nit:`, `suggestion:`, AI nits).
 - **Verified `/defer`:** When an authorized reviewer or maintainer replies `/defer` on a thread, `pr-truce` creates a linked follow-up GitHub Issue and marks the thread deferred only after the Issue is created. Retrying `/defer` is idempotent and never creates duplicate issues.
-- **AI bot noise cap:** Reads each AI reviewer's own severity rating (CodeRabbit Critical/Major/Minor/Trivial, Gemini high/medium/low, `[P1]`/`[P2]` tags), downgrades stylistic nits, and caps new non-critical comments from known AI reviewers (CodeRabbit, Cursor Bugbot, Copilot, Gemini Code Assist, Codex, Claude, Greptile, Qodo) after Round 2. Bot comments with no rating at all (most Copilot comments) go to a collapsed **AI suggestions — unrated** section that never blocks; a maintainer can reply `/blocking` to promote one, or set `ai_bot_policy.unrated: needs_triage` to confirm each by hand.
+- **AI bot noise cap:** Reads each AI reviewer's own severity rating (CodeRabbit Critical/Major/Minor/Trivial, Gemini high/medium/low, `[P1]`/`[P2]` tags), downgrades stylistic nits, and caps new non-critical comments from known AI reviewers (CodeRabbit, Cursor Bugbot, Copilot, Gemini Code Assist, Codex, Claude, Greptile, Qodo) after Round 2. Bot comments rated medium (about two thirds of Gemini's) or with no rating at all (most Copilot comments) go to a collapsed **AI suggestions — medium / unrated** section that never blocks; a maintainer can reply `/blocking` to promote one, or set `ai_bot_policy.medium` / `ai_bot_policy.unrated` to `needs_triage` to confirm each by hand.
 - **Solo repos with an AI reviewer:** When no human reviewer is requested and only the author and AI bots take part, the AI reviews count as the review rounds, the author owns every next step, and the comment says **Ready to merge** once nothing blocking is left — it never waits on a reviewer who doesn't exist.
+- **Teams that approve instead of resolving:** A reviewer's open threads count as settled once that same reviewer approves after their last comment in them (a `blocking:` comment posted *with* the approval stays open). One approval is enough for **Ready to merge** by default; requested reviewers who never reviewed are listed as optional (`required_approvals: 2` to wait for them). The re-review handoff names whoever requested the changes.
 - **Optional 3-round circuit breaker:** Disabled by default for low-friction onboarding; set `circuit_breaker.enabled: true` to flag PRs exceeding `max_rounds` (default `3`) or 4+ replies on one thread.
 - **Freshness & completeness:** Displays the last-checked UTC timestamp, whether API pagination was complete, and a `/truce` refresh hint (GitHub Actions does not run on standalone "Resolve conversation" clicks without a new commit or comment).
 
@@ -135,11 +136,11 @@ What the sticky PR comment looks like:
 #### Must fix (1)
 - [ ] `blocking` Split retry worker to async queue — `src/webhooks/retry.ts:48`
 
-<details><summary>AI suggestions — unrated (1)</summary>
+<details><summary>AI suggestions — medium / unrated (1)</summary>
 
-_The AI reviewer gave these no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._
+_The AI reviewer rated these medium or gave no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._
 
-- `copilot-pull-request-reviewer` Consider extracting the backoff loop into a helper — `src/webhooks/retry.ts:71`
+- `copilot-pull-request-reviewer` _(unrated)_ Consider extracting the backoff loop into a helper — `src/webhooks/retry.ts:71`
 
 </details>
 
@@ -187,6 +188,7 @@ mode: summary
 max_rounds: 3
 max_thread_replies: 4
 lock_contract_round: 1  # Round boundary used to count post-Round-1 threads in audit & dashboard
+required_approvals: 1   # Approvals needed before "Ready to merge"; unreviewed requested reviewers become optional
 
 classification:
   unlabeled_mode: triage         # triage | review_state | blocking | non_blocking
@@ -198,6 +200,7 @@ ai_bot_policy:
   downgrade_nits: true
   max_rounds: 2
   unrated: collapse   # Bot comments with no severity (e.g. Copilot): collapse | needs_triage
+  medium: collapse    # Bot comments rated medium (e.g. Gemini): collapse | needs_triage
 
 defer:
   enabled: true

@@ -21,7 +21,6 @@ export interface CommitSnapshot {
   committedAt: string; // ISO-8601
   pushedAt?: string; // ISO-8601
   authorLogin?: string;
-  changedFiles?: string[];
 }
 
 export interface ReviewSnapshot {
@@ -111,6 +110,11 @@ export interface AiBotPolicyConfig {
    * "AI suggestions (unrated)" section that never blocks; `needs_triage` asks a human to confirm each.
    */
   unrated: "collapse" | "needs_triage";
+  /**
+   * Comments the bot itself rated medium (e.g. Gemini `medium`): `collapse` lists them with the unrated
+   * AI suggestions (never block); `needs_triage` asks a human to confirm each.
+   */
+  medium: "collapse" | "needs_triage";
 }
 
 export interface DeferConfig {
@@ -143,6 +147,8 @@ export interface TruceConfig {
   max_rounds: number;
   max_thread_replies: number;
   lock_contract_round: number;
+  /** Human approvals needed before the dashboard says "Ready to merge" (other requested reviewers become optional). */
+  required_approvals: number;
   classification: ClassificationConfig;
   ai_bot_policy: AiBotPolicyConfig;
   defer: DeferConfig;
@@ -165,12 +171,13 @@ export interface ClassifiedThread {
   deferPending?: boolean;
   isPostRoundOne: boolean;
   isLockedContractItem: boolean;
-  isScopeCreep: boolean;
   isPingPongThread: boolean;
   replyCount: number;
   humanReplyCount: number;
   summary: string;
   url?: string;
+  /** Login of the reviewer whose later approval settled this still-open thread. */
+  resolvedByApproval?: string;
 }
 
 export interface RoundMilestone {
@@ -220,12 +227,14 @@ export interface ConvergenceState {
   resolvedBlocking: ClassifiedThread[];
   resolvedThreads: ClassifiedThread[];
   unresolvedNonBlocking: ClassifiedThread[];
-  /** Unresolved known-bot comments without a severity rating (ai_bot_policy.unrated: collapse). */
-  unresolvedAiUnrated: ClassifiedThread[];
+  /**
+   * Unresolved known-bot comments folded into the "AI suggestions" section: no severity rating
+   * (ai_bot_policy.unrated: collapse) or rated medium (ai_bot_policy.medium: collapse).
+   */
+  unresolvedAiSuggestions: ClassifiedThread[];
   deferredThreads: ClassifiedThread[];
   postRoundOneThreads: ClassifiedThread[];
   lockedContractItems: ClassifiedThread[];
-  scopeCreepThreads: ClassifiedThread[];
   pingPongThreads: ClassifiedThread[];
   aiSuppressedThreads: ClassifiedThread[];
   activeChangeRequests: ReviewSnapshot[];
@@ -248,7 +257,6 @@ export interface PrAuditSummary {
   totalThreads: number;
   totalComments: number;
   postRoundOneThreads: number;
-  scopeCreepThreads: number;
   nonBlockingThreads: number;
   pingPongThreads: number;
   aiBotThreads: number;
@@ -277,7 +285,6 @@ export interface AuditReport {
   averageDaysOpen: number;
   totalThreads: number;
   postRoundOnePct: number;
-  scopeCreepPct: number;
   nonBlockingPct: number;
   pingPongThreadPct: number;
   aiBotThreadPct: number;

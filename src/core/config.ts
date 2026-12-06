@@ -8,6 +8,7 @@ const SCHEMA_SPEC: Record<string, Record<string, "boolean" | "number" | "string"
   max_rounds: "number",
   max_thread_replies: "number",
   lock_contract_round: "number",
+  required_approvals: "number",
   classification: {
     unlabeled_mode: "string",
     blocking_prefixes: "string[]",
@@ -19,6 +20,7 @@ const SCHEMA_SPEC: Record<string, Record<string, "boolean" | "number" | "string"
     max_rounds: "number",
     known_bots: "string[]",
     unrated: "string",
+    medium: "string",
   },
   defer: {
     enabled: "boolean",
@@ -53,6 +55,7 @@ const NUMBER_MINIMUMS: Record<string, number> = {
   max_rounds: 1,
   max_thread_replies: 2,
   lock_contract_round: 1,
+  required_approvals: 1,
   "ai_bot_policy.max_rounds": 1,
 };
 
@@ -61,6 +64,7 @@ const ENUM_VALUES: Record<string, string[]> = {
   "classification.unlabeled_mode": ["triage", "review_state", "blocking", "non_blocking"],
   "defer.allowed_authors": ["reviewer_or_maintainer", "maintainer", "anyone"],
   "ai_bot_policy.unrated": ["collapse", "needs_triage"],
+  "ai_bot_policy.medium": ["collapse", "needs_triage"],
 };
 
 function describeType(value: unknown): string {

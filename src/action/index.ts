@@ -379,6 +379,7 @@ export async function runAction(): Promise<void> {
   setOutput("blocking-count", String(blockingCount));
   setOutput("needs-triage-count", String(state.unresolvedNeedsTriage.length));
   setOutput("non-blocking-count", String(state.unresolvedNonBlocking.length));
+  setOutput("ai-suggestion-count", String(state.unresolvedAiSuggestions.length));
   setOutput("circuit-breaker-tripped", String(state.circuitBreaker.tripped));
   setOutput("gate-passed", String(state.gate.passed));
   setOutput("waiting-on", state.attention.waitingOn);

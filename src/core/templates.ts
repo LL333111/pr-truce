@@ -68,6 +68,8 @@ mode: ${mode}
 max_rounds: ${maxRounds}
 max_thread_replies: 4
 lock_contract_round: 1
+# Approvals needed before "Ready to merge"; other requested reviewers who never reviewed become optional
+required_approvals: 1
 
 classification:
   # triage | review_state | blocking | non_blocking
@@ -103,6 +105,8 @@ ai_bot_policy:
   max_rounds: 2
   # Bot comments with no severity rating (e.g. Copilot): collapse | needs_triage
   unrated: collapse
+  # Bot comments rated medium (e.g. Gemini): collapse | needs_triage
+  medium: collapse
   known_bots:
     - coderabbitai[bot]
     - cursor[bot]

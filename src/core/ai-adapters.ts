@@ -12,13 +12,34 @@ export function normalizeBotLogin(login: string): string {
 }
 
 /**
- * Strips `<details>...</details>` blocks (including unclosed `<details>`), fenced code blocks
+ * Removes every `<details>` block, nested ones included (CodeRabbit nests "Prompt for AI agents"
+ * inside "Committable suggestion"): a lazy regex would stop at the inner `</details>` and leave the
+ * outer block's tail behind. An unclosed `<details>` swallows the rest of the body.
+ */
+export function stripDetailsBlocks(body: string): string {
+  const tag = /<(\/?)details\b[^>]*>/gi;
+  let out = "";
+  let depth = 0;
+  let keepFrom = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tag.exec(body)) !== null) {
+    if (m[1] !== "/") {
+      if (depth === 0) out += body.slice(keepFrom, m.index);
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0) keepFrom = m.index + m[0].length;
+    }
+  }
+  return depth > 0 ? out : out + body.slice(keepFrom);
+}
+
+/**
+ * Strips `<details>...</details>` blocks (nested or unclosed), fenced code blocks
  * (``` and ~~~), and HTML comments (`<!-- ... -->`) while preserving blockquotes (`> ...`).
  */
 export function stripNonSignalSections(body: string): string {
-  return body
-    .replace(/<details\b[^>]*>[\s\S]*?<\/details>/gi, "")
-    .replace(/<details\b[^>]*>[\s\S]*$/gi, "")
+  return stripDetailsBlocks(body)
     .replace(/```[\s\S]*?```/g, "")
     .replace(/~~~[\s\S]*?~~~/g, "")
     .replace(/<!--[\s\S]*?-->/g, "");

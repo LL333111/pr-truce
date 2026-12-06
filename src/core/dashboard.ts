@@ -132,19 +132,20 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
     lines.push("");
   }
 
-  // Collapsed: AI suggestions without a severity rating (never block; promote with /blocking)
-  if (state.unresolvedAiUnrated.length > 0) {
+  // Collapsed: AI suggestions rated medium or not rated at all (never block; promote with /blocking)
+  if (state.unresolvedAiSuggestions.length > 0) {
     lines.push(
-      `<details><summary>AI suggestions — unrated (${state.unresolvedAiUnrated.length})</summary>`,
+      `<details><summary>AI suggestions — medium / unrated (${state.unresolvedAiSuggestions.length})</summary>`,
     );
     lines.push("");
     lines.push(
-      "_The AI reviewer gave these no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._",
+      "_The AI reviewer rated these medium or gave no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._",
     );
     lines.push("");
-    for (const item of state.unresolvedAiUnrated) {
+    for (const item of state.unresolvedAiSuggestions) {
       const bot = (item.thread.comments[0]?.authorLogin ?? "bot").replace(/\[bot\]$/, "");
-      lines.push(`- \`${bot}\` ${formatSummaryText(item)} — ${formatLocation(item)}`);
+      const rating = item.label === "ai-medium" ? "medium" : "unrated";
+      lines.push(`- \`${bot}\` _(${rating})_ ${formatSummaryText(item)} — ${formatLocation(item)}`);
     }
     lines.push("");
     lines.push("</details>");
@@ -191,7 +192,8 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
     lines.push("");
     for (const item of state.resolvedThreads) {
       const tag = item.label && item.label !== "non-blocking" ? `\`${item.label}\` ` : "";
-      lines.push(`- [x] ${tag}${formatSummaryText(item)} — ${formatLocation(item)}`);
+      const approvedNote = item.resolvedByApproval ? ` _(settled by \`@${item.resolvedByApproval}\`'s approval)_` : "";
+      lines.push(`- [x] ${tag}${formatSummaryText(item)} — ${formatLocation(item)}${approvedNote}`);
     }
     lines.push("");
     lines.push("</details>");
