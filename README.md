@@ -173,7 +173,7 @@ Longest Review Loops (Top 3)
   #83     6 rounds    1.5d   24 comments  refactor(auth): unify tenant token checks...
 ```
 
-Export it as Markdown (`--format markdown`) or a shareable SVG card (`--format svg --out audit.svg`), or try `npx pr-truce demo` offline.
+Look at a time window with `--since 30d` (or a date like `2026-11-01`). Export it as Markdown (`--format markdown`) or a shareable SVG card (`--format svg --out audit.svg`), or try `npx pr-truce demo` offline.
 
 Then turn your team's recurring feedback into a rules file your AI tools follow:
 
