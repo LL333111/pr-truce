@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- Source of assets/social-preview.png (1280x640). Render with a headless browser:
+     chrome --headless=new --window-size=1280,640 --screenshot=assets/social-preview.png scripts/social-preview.html -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1280px; height: 640px; background: #0d1117; overflow: hidden; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; color: #e6edf3; }
+  .wrap { position: absolute; inset: 0; padding: 72px 88px; box-sizing: border-box;
+    background: radial-gradient(900px 500px at 85% 20%, rgba(163,113,247,0.16), transparent 60%),
+                radial-gradient(700px 400px at 10% 110%, rgba(63,185,80,0.10), transparent 60%); }
+  .top { display: flex; justify-content: space-between; font-family: ui-monospace, Consolas, monospace; font-size: 20px; color: #6e7681; }
+  h1 { margin: 92px 0 0; font-size: 104px; letter-spacing: -3px; line-height: 1; font-weight: 800; }
+  h1 span { color: #a371f7; }
+  .tag { margin-top: 26px; font-size: 38px; color: #c9d1d9; font-weight: 600; letter-spacing: -0.5px; }
+  .sub { margin-top: 14px; font-size: 24px; color: #8d96a0; }
+  .bottom { position: absolute; left: 88px; right: 88px; bottom: 64px; display: flex; justify-content: space-between; align-items: center;
+    border-top: 1px solid #30363d; padding-top: 28px; font-family: ui-monospace, Consolas, monospace; font-size: 24px; }
+  .pills span { display: inline-block; margin-left: 10px; padding: 6px 14px; border-radius: 999px; font-family: -apple-system, "Segoe UI", sans-serif; font-size: 20px; font-weight: 600; }
+  .must { background: #3c1618; color: #ff7b72; }
+  .fold { background: #21262d; color: #8d96a0; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top"><span>LL333111/pr-truce</span><span>MIT · GitHub Action</span></div>
+    <h1>pr<span>-</span>truce</h1>
+    <div class="tag">One Must-fix list from every AI and human code review.</div>
+    <div class="sub">Reads CodeRabbit, Gemini and Copilot severity · folds the noise · /defer the rest</div>
+    <div class="bottom">
+      <span>uses: LL333111/pr-truce@v0.3.0</span>
+      <span class="pills"><span class="must">Must fix 2</span><span class="fold">folded 21</span></span>
+    </div>
+  </div>
+</body>
+</html>

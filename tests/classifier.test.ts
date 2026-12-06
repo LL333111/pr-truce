@@ -805,4 +805,16 @@ describe("classifyThread", () => {
     // An unclosed block still swallows the rest
     expect(extractSummary("Top line.\n<details><summary>x</summary>\nhidden")).toBe("Top line.");
   });
+
+  it("recognizes Copilot under its REST login as well as its app login", () => {
+    for (const author of ["Copilot", "copilot-pull-request-reviewer[bot]"]) {
+      const res = classifyThread(
+        makeThread("Consider extracting this loop into a helper.", { author, isBot: true }),
+        1,
+        DEFAULT_CONFIG,
+      );
+      expect(res.isBotOrigin).toBe(true);
+      expect(res.label).toBe("ai-unrated");
+    }
+  });
 });

@@ -8,7 +8,9 @@ export interface AiBadgeClassification {
 }
 
 export function normalizeBotLogin(login: string): string {
-  return login.toLowerCase().replace(/\[bot\]$/, "");
+  const norm = login.toLowerCase().replace(/\[bot\]$/, "");
+  // The REST API names Copilot's review comments "Copilot"; GraphQL uses its app login.
+  return norm === "copilot" ? "copilot-pull-request-reviewer" : norm;
 }
 
 /**
