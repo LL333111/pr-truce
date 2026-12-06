@@ -39,6 +39,14 @@ export function formatDeferSourceMarker(prNumber: number, threadId: string): str
   return `<!-- pr-truce:defer-source pr=${prNumber} thread=${threadId} -->`;
 }
 
+/**
+ * Neutralizes any `<!-- pr-truce:... -->` marker inside untrusted text (e.g. a review comment quoted
+ * into a defer issue) so it can never be mistaken for a marker PR Truce wrote itself.
+ */
+export function neutralizePrTruceMarkers(text: string): string {
+  return text.replace(/<!--(\s*pr-truce:)/gi, "&lt;!--$1");
+}
+
 export function stripQuotedAndFenced(body: string): string {
   return body
     .replace(/```[\s\S]*?```/g, "")
@@ -617,6 +625,19 @@ export function classifyThread(
           severity: "needs_triage",
           label: aiBadge.label,
           reason: aiBadge.reason,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || undefined,
+          suppressedByAiCap: false,
+          summary,
+        };
+      } else if (config.ai_bot_policy.unrated === "collapse") {
+        // No severity rating (e.g. Copilot): keep it visible but out of the way. It never blocks;
+        // an authorized `/blocking` reply promotes it (handled by the override above).
+        return {
+          severity: "non_blocking",
+          label: "ai-unrated",
+          reason: "AI reviewer gave no severity rating — listed under AI suggestions (unrated); reply /blocking to promote",
           isBotOrigin: true,
           isDeferred: false,
           deferPending: deferPending || undefined,

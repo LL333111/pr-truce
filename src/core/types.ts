@@ -43,6 +43,8 @@ export interface ThreadComment {
   createdAt: string; // ISO-8601
   url?: string;
   reviewState?: ReviewState;
+  /** Id of the review this comment was submitted with (same id space as ReviewSnapshot.id). */
+  reviewId?: string;
 }
 
 export interface ReviewThread {
@@ -104,6 +106,11 @@ export interface AiBotPolicyConfig {
   downgrade_nits: boolean;
   max_rounds: number;
   known_bots: string[];
+  /**
+   * Known-bot comments with no severity rating (e.g. Copilot): `collapse` lists them in a collapsed
+   * "AI suggestions (unrated)" section that never blocks; `needs_triage` asks a human to confirm each.
+   */
+  unrated: "collapse" | "needs_triage";
 }
 
 export interface DeferConfig {
@@ -213,6 +220,8 @@ export interface ConvergenceState {
   resolvedBlocking: ClassifiedThread[];
   resolvedThreads: ClassifiedThread[];
   unresolvedNonBlocking: ClassifiedThread[];
+  /** Unresolved known-bot comments without a severity rating (ai_bot_policy.unrated: collapse). */
+  unresolvedAiUnrated: ClassifiedThread[];
   deferredThreads: ClassifiedThread[];
   postRoundOneThreads: ClassifiedThread[];
   lockedContractItems: ClassifiedThread[];

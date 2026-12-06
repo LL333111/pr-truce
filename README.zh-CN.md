@@ -1,6 +1,6 @@
 # pr-truce
 
-把 PR Review 收敛在 3 轮以内。一个零服务器的 GitHub Action 和只读仓库诊断 CLI，用来治理人工和 AI 评审里的无休止拉锯。
+把 AI 和人工 review 评论合成一张 **Must fix** 清单。一个零服务器的 GitHub Action：读取每个 AI reviewer 自己标的严重级别，把 nit 和未评级的建议折叠起来，让 PR 不再一轮接一轮地来回 review。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/LL333111/pr-truce/ci.yml?style=flat-square&label=CI)](https://github.com/LL333111/pr-truce/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LL333111/pr-truce?style=flat-square&label=release)](https://github.com/LL333111/pr-truce/releases)
@@ -10,9 +10,19 @@
 
 ## 背景
 
-之前我们有一个 PR 膨胀到了 18 轮、34 个 commit、70 个文件、65 条评论，最后不得不直接关闭重来。复盘下来，那次评审本身并不是吹毛求疵——队友做的都是认真的 `[P1]` 技术复测——真正导致停不下来的是：**缺少第 1 轮范围锁、缺少 `/defer` 快速拆出 follow-up 的出口、以及缺少在第 3 轮就叫停拆分或同步对齐的熔断机制**，每次新加改动都会触发新一轮深度复测。如果再叠加 `nit` 阻断合入和 AI Review 每次 push 反复加评，PR 很容易陷入死循环。
+现在 AI review bot 每次 push 都会评论一遍。CodeRabbit、Gemini Code Assist、Copilot、Cursor 标严重级别的方式各不相同，有的干脆不标，于是一个竞态 bug 和一条改名建议混在同一个列表里，谁也没法一眼看出合并前到底必须改什么。每次 push 又来一批，PR 就又多一轮。
 
-`pr-truce` 不靠口头约定，而是用跑在 GitHub Actions 里的轻量状态机约束收敛：首屏 **Must fix** 必改清单、未标注评论 **Needs confirmation** 分诊、一句 `/defer` 转 Issue、AI Bot 降噪封顶，以及可选的 3 轮熔断器。
+人工 review 也有同样的问题：我们有一个 PR 走了 18 轮、34 个 commit、70 个文件，最后没合并就关掉重来了。那些 review 都是认真的 `[P1]` 检查，但因为没有一份大家认可的"挡合并"清单，也没有快速拆出后续事项的办法，每次 push 都会触发新一轮完整 review。
+
+`pr-truce` 在每个 PR 上维护一条置顶评论，回答"合并前必须改什么"：
+
+- **Must fix**：人工的 blocking 评论、`CHANGES_REQUESTED` review，以及 bot 自己标为 Critical/Major/high 的 AI 评论。
+- **Needs confirmation**：没有标注的人工评论，保证真 bug 不会被悄悄藏起来。
+- **折叠起来**：nit、AI 标的 Minor/Trivial/low，以及完全没有评级的 AI 评论（大部分 Copilot 评论）。
+- **`/defer`**：回复一句就把这条 thread 转成关联的后续 issue。
+- **可选熔断**：超过 3 轮 review 的 PR 会被标出来。
+
+我们用 89 个公开仓库的 1107 条真实 inline 评论（2026 年 12 月）测过：400 条 CodeRabbit 和 400 条 Gemini 评论的分类，全部和 bot 自己标的级别一致。
 
 ## 快速开始
 
@@ -97,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: LL333111/pr-truce@v0.2.0
+      - uses: LL333111/pr-truce@v0.3.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -109,6 +119,7 @@ jobs:
 每次 PR 更新或评论触发时，`pr-truce` 会分页拉取完整时间线并原地更新唯一一条置顶摘要评论（开启 `mode: gate` 时同步更新 `PR Truce Gate` Check Run）：
 
 - **三档诚实分类**：首屏直接展开 **Must fix（必改项）** 和 **Needs confirmation（未标注人类 `COMMENTED` 评论，防漏真 bug）**，同时折叠 `nit:` / AI 降噪建议、已延期项和已解决项。
+- **AI 未评级建议单独折叠**：读取各 AI reviewer 自己标的严重级别（CodeRabbit 的 Critical/Major/Minor/Trivial、Gemini 的 high/medium/low、`[P1]`/`[P2]` 标签）。完全没有评级的 bot 评论（大多数 Copilot 评论）放进折叠的 **AI suggestions — unrated** 区，不挡合并；维护者在线程里回复 `/blocking` 可升级为必改项，也可设置 `ai_bot_policy.unrated: needs_triage` 改为逐条人工确认。
 - **可靠幂等的 `/defer`**：只有权限符合（默认线程评审者或仓内维护者）且 Follow-up Issue 创建成功后，才将该线程标为已延期并附 Issue 链接；重试同一指令不会重复建单。
 - **AI Bot 降噪封顶**：自动降级风格类 nit，并在第 2 轮后封顶 CodeRabbit / Cursor Bugbot / Copilot / Gemini Code Assist / Codex / Claude 等 AI Reviewer 的非致命新评论。
 - **可选 3 轮熔断器**：默认关闭以降低首次试用摩擦；设置 `circuit_breaker.enabled: true` 后可提示超时轮次和拉锯线程。
@@ -142,9 +153,9 @@ npx pr-truce distill owner/repo --target cursor-rules --out .cursor/rules/pr-tru
 
 - 100% 运行在 GitHub Actions Runner 或本地终端，源码与评论不会传给任何外部服务器。
 - 无后端、无遥测、不强制依赖外部 LLM Key。
-- **基分支配置与指令鉴权**：Action 通过 GitHub API 从 PR 的 **base 分支**读取 `.github/pr-truce.yml`（PR 自身修改配置不会放宽当前门禁）。`/defer`、`/blocking`、`/non-blocking`、`/sync-resolved` 均校验评论者权限，且 `/defer` 必须由 Bot 回帖确认建单回执才生效。由于 GitHub 原生允许 PR 作者手动 Resolve 对话，`PR Truce Gate` 属于团队协作收敛信号而非安全边界——分支保护请继续配合开启 **"Require approvals（至少一人批准）"**。
+- **基分支配置与指令鉴权**：Action 通过 GitHub API 从 PR 的 **base 分支**读取 `.github/pr-truce.yml`（PR 自身修改配置不会放宽当前门禁）。配置值写错（类型不对、`mode` 取值未知、数字超出范围）会直接让 job 失败，不会悄悄换成默认值；未知的配置项只打 warning。`/defer`、`/blocking`、`/non-blocking`、`/sync-resolved` 均校验评论者权限，且 `/defer` 必须由 Bot 回帖确认建单回执才生效。由于 GitHub 原生允许 PR 作者手动 Resolve 对话，`PR Truce Gate` 属于团队协作收敛信号而非安全边界——分支保护请继续配合开启 **"Require approvals（至少一人批准）"**。
 - **最小权限与 Fork PR 说明**：默认 `mode: summary` 仅需 `contents: read` 与 `pull-requests: write`；按需开启 `/defer` 时加 `issues: write`，开启 `mode: gate` 时加 `checks: write`。注意 GitHub 对来自公开 Fork 的 `pull_request` 事件仅授予只读 `GITHUB_TOKEN`，`pr-truce` 会降级告警而不崩溃；完整评论、门禁写入与 `/defer` 建单适用于同仓库分支 PR。
-- **关于自动折叠线程**：GitHub 默认 `GITHUB_TOKEN` 不允许调用 GraphQL `resolveReviewThread`。默认情况下 `/defer` 仍会创建 Issue、回帖并让门禁变绿；仅当需要自动折叠线程时才需传入细粒度 PAT 或 GitHub App Token。
+- **关于自动折叠线程**：GitHub 默认 `GITHUB_TOKEN` 不允许调用 GraphQL `resolveReviewThread`。默认情况下 `/defer` 仍会创建 Issue、回帖并让门禁变绿；仅当需要自动折叠线程时才需传入细粒度 PAT 或 GitHub App Token。使用 GitHub App Token 时，还需把 `bot-login` 输入设为该 App 的 bot 账号（如 `my-app[bot]`），PR Truce 才能认出自己发的 `/defer` 回执。
 
 ## 取舍与边界
 

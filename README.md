@@ -1,6 +1,6 @@
 # pr-truce
 
-Cap pull request reviews at 3 rounds. A zero-server GitHub Action and read-only audit CLI for teams stuck in multi-round review ping-pong (human or AI).
+Turn AI and human review comments into one **Must fix** list. A zero-server GitHub Action that reads each AI reviewer's own severity rating, folds the nits and unrated suggestions out of the way, and keeps PRs from looping through review round after review round.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/LL333111/pr-truce/ci.yml?style=flat-square&label=CI)](https://github.com/LL333111/pr-truce/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LL333111/pr-truce?style=flat-square&label=release)](https://github.com/LL333111/pr-truce/releases)
@@ -10,9 +10,19 @@ Cap pull request reviews at 3 rounds. A zero-server GitHub Action and read-only 
 
 ## Why
 
-A pull request we worked on grew across 18 review rounds, 34 commits, and 70 files before we finally closed it unmerged to restart with agreed scope and review criteria. The reviews weren't petty nitpicks—they were thorough `[P1]` verification checks—but because scope kept expanding mid-PR without a locked Round-1 contract, a fast way to split follow-ups, or an early circuit breaker, every push triggered another full review cycle. Add open style nits and AI review bots that re-comment on every push, and PRs easily stall.
+AI review bots now comment on every push. CodeRabbit, Gemini Code Assist, Copilot and Cursor each mark severity differently, or not at all, so a race condition sits in the same list as a rename suggestion, and nobody can tell at a glance what actually has to change before merge. Every push brings a fresh batch, and the PR goes another round.
 
-`pr-truce` replaces informal review norms with a small state machine running inside GitHub Actions: a first-screen **Must fix** checklist, honest **Needs confirmation** triage, one-reply `/defer` to GitHub Issues, AI bot noise capping, and an optional 3-round circuit breaker.
+We hit the human side of this too: one pull request grew across 18 review rounds, 34 commits and 70 files before we closed it unmerged and restarted. The reviews were careful `[P1]` checks, but with no agreed list of what blocked the merge and no quick way to split follow-ups out, every push started another full review cycle.
+
+`pr-truce` keeps one sticky comment on each PR that answers "what must change before merge?":
+
+- **Must fix:** human blocking comments, `CHANGES_REQUESTED` reviews, and AI comments the bot itself rated Critical/Major/high.
+- **Needs confirmation:** unlabeled human comments, so a real bug is never silently hidden.
+- **Folded away:** nits, AI Minor/Trivial/low comments, and AI comments with no rating at all (most Copilot comments).
+- **`/defer`:** one reply turns a thread into a linked follow-up issue.
+- **Optional circuit breaker:** flag PRs that pass 3 review rounds.
+
+On 1,107 real inline comments from 89 public repositories (December 2026), the classification matched the bot's own rating on all 400 CodeRabbit and all 400 Gemini comments.
 
 ## Quick start
 
@@ -97,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: LL333111/pr-truce@v0.2.0
+      - uses: LL333111/pr-truce@v0.3.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -110,7 +120,7 @@ On every PR update or review comment, `pr-truce` evaluates the full PR timeline 
 
 - **Three-tier honest classification:** Separates explicit **Must fix** items (`blocking:`, `bug:`, `security:`, `[P0]`/`[P1]`, `CHANGES_REQUESTED`, AI critical issues) from **Needs confirmation** (unlabeled human `COMMENTED` threads so real bugs are never silently hidden) and collapsible **Non-blocking / nits** (`nit:`, `suggestion:`, AI nits).
 - **Verified `/defer`:** When an authorized reviewer or maintainer replies `/defer` on a thread, `pr-truce` creates a linked follow-up GitHub Issue and marks the thread deferred only after the Issue is created. Retrying `/defer` is idempotent and never creates duplicate issues.
-- **AI bot noise cap:** Downgrades stylistic nits and caps new non-critical comments from known AI reviewers (CodeRabbit, Cursor Bugbot, Copilot, Gemini Code Assist, Codex, Claude, Greptile, Qodo) after Round 2.
+- **AI bot noise cap:** Reads each AI reviewer's own severity rating (CodeRabbit Critical/Major/Minor/Trivial, Gemini high/medium/low, `[P1]`/`[P2]` tags), downgrades stylistic nits, and caps new non-critical comments from known AI reviewers (CodeRabbit, Cursor Bugbot, Copilot, Gemini Code Assist, Codex, Claude, Greptile, Qodo) after Round 2. Bot comments with no rating at all (most Copilot comments) go to a collapsed **AI suggestions — unrated** section that never blocks; a maintainer can reply `/blocking` to promote one, or set `ai_bot_policy.unrated: needs_triage` to confirm each by hand.
 - **Optional 3-round circuit breaker:** Disabled by default for low-friction onboarding; set `circuit_breaker.enabled: true` to flag PRs exceeding `max_rounds` (default `3`) or 4+ replies on one thread.
 - **Freshness & completeness:** Displays the last-checked UTC timestamp, whether API pagination was complete, and a `/truce` refresh hint (GitHub Actions does not run on standalone "Resolve conversation" clicks without a new commit or comment).
 
@@ -123,6 +133,14 @@ What the sticky PR comment looks like:
 
 #### Must fix (1)
 - [ ] `blocking` Split retry worker to async queue — `src/webhooks/retry.ts:48`
+
+<details><summary>AI suggestions — unrated (1)</summary>
+
+_The AI reviewer gave these no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._
+
+- `copilot-pull-request-reviewer` Consider extracting the backoff loop into a helper — `src/webhooks/retry.ts:71`
+
+</details>
 
 <details><summary>Non-blocking / nits (2)</summary>
 
@@ -178,6 +196,7 @@ ai_bot_policy:
   enabled: true
   downgrade_nits: true
   max_rounds: 2
+  unrated: collapse   # Bot comments with no severity (e.g. Copilot): collapse | needs_triage
 
 defer:
   enabled: true
@@ -205,9 +224,9 @@ dashboard:
 
 - Runs strictly inside your GitHub Actions runner or local shell. Code and review comments never leave GitHub.
 - No external backend, no telemetry, no mandatory LLM keys.
-- **Base-branch config & command authorization:** The Action reads `.github/pr-truce.yml` from the PR's base branch via the GitHub API (ignoring unmerged PR modifications). `/defer`, `/blocking`, `/non-blocking`, and `/sync-resolved` enforce participant/maintainer authorization, and `/defer` requires a bot-posted issue receipt before clearing a thread. Note that GitHub allows PR authors to resolve review conversations natively, so `PR Truce Gate` is a review-convergence workflow signal rather than a cryptographic security boundary — keep GitHub's **"Require a pull request before merging / Require approvals"** enabled in branch protection.
+- **Base-branch config & command authorization:** The Action reads `.github/pr-truce.yml` from the PR's base branch via the GitHub API (ignoring unmerged PR modifications). An invalid config value (wrong type, unknown `mode`, out-of-range number) fails the job instead of silently falling back to defaults; unknown keys only log a warning. `/defer`, `/blocking`, `/non-blocking`, and `/sync-resolved` enforce participant/maintainer authorization, and `/defer` requires a bot-posted issue receipt before clearing a thread. Note that GitHub allows PR authors to resolve review conversations natively, so `PR Truce Gate` is a review-convergence workflow signal rather than a cryptographic security boundary — keep GitHub's **"Require a pull request before merging / Require approvals"** enabled in branch protection.
 - **Minimal permissions & fork PRs:** Default `mode: summary` only needs `contents: read` and `pull-requests: write`. Add `issues: write` for `/defer`, and `checks: write` for `mode: gate`. Note that GitHub gives `pull_request` workflows from public forks a read-only `GITHUB_TOKEN`: `pr-truce` degrades gracefully with a warning rather than crashing, and full sticky comments/checks/defer apply to same-repo branch PRs.
-- **Thread auto-resolve note:** GitHub's default `GITHUB_TOKEN` cannot call GraphQL `resolveReviewThread`. With `GITHUB_TOKEN`, `/defer` still creates the issue, posts the link, and turns `PR Truce Gate` green; pass a fine-grained PAT or GitHub App token only if you also want threads collapsed automatically.
+- **Thread auto-resolve note:** GitHub's default `GITHUB_TOKEN` cannot call GraphQL `resolveReviewThread`. With `GITHUB_TOKEN`, `/defer` still creates the issue, posts the link, and turns `PR Truce Gate` green; pass a fine-grained PAT or GitHub App token only if you also want threads collapsed automatically. With a GitHub App token, also set the `bot-login` input to the app's bot login (e.g. `my-app[bot]`) so PR Truce recognizes its own `/defer` receipts.
 
 ## Tradeoffs
 

@@ -56,6 +56,18 @@ function stripLeadingNonLetters(segment: string): string {
   return segment.replace(/^[^a-zA-Z]+/, "").trim();
 }
 
+/** 2–5 short badge segments with no sentence punctuation, e.g. `Functional Correctness | Major | Quick win`. */
+function isBadgeRow(segments: string[]): boolean {
+  return (
+    segments.length >= 2 &&
+    segments.length <= 5 &&
+    segments.every((seg) => {
+      const s = stripLeadingNonLetters(seg);
+      return s.length > 0 && s.length <= 40 && !/[.!?:]/.test(s);
+    })
+  );
+}
+
 function mapCodeRabbitLevel(level: string): AiBadgeClassification {
   const norm = level.toLowerCase();
   if (norm === "critical") {
@@ -115,6 +127,17 @@ function classifyCodeRabbitLine(line: string): AiBadgeClassification | null {
     const seg1LevelMatch = seg1Clean.match(CODERABBIT_LEVEL_RE);
     if (seg1LevelMatch?.[1]) {
       return mapCodeRabbitLevel(seg1LevelMatch[1]);
+    }
+  }
+
+  // Category-first badge rows (CodeRabbit, mid-2026): `_🎯 Functional Correctness_ | _🟠 Major_ | _⚡ Quick win_`.
+  // Only for short, prose-free badge rows, so a sentence that happens to contain "major" never matches.
+  if (isBadgeRow(segments)) {
+    for (const seg of segments.slice(1)) {
+      const levelMatch = stripLeadingNonLetters(seg).match(CODERABBIT_LEVEL_RE);
+      if (levelMatch?.[1]) {
+        return mapCodeRabbitLevel(levelMatch[1]);
+      }
     }
   }
 
@@ -331,7 +354,8 @@ export function isMetadataBadgeLine(line: string): boolean {
       const first = segments[0]!;
       if (
         CODERABBIT_LEVEL_RE.test(first) ||
-        CODERABBIT_LEGACY_CATEGORIES.has(first.toLowerCase())
+        CODERABBIT_LEGACY_CATEGORIES.has(first.toLowerCase()) ||
+        (segments.length <= 5 && segments.slice(1).some((seg) => CODERABBIT_LEVEL_RE.test(seg)))
       ) {
         return true;
       }

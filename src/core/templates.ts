@@ -1,4 +1,5 @@
 import type { ActionMode } from "./types.js";
+import { DEFAULT_ACTION_REF } from "./version.js";
 
 export interface InitTemplateOptions {
   actionRef?: string;
@@ -8,7 +9,7 @@ export interface InitTemplateOptions {
 }
 
 export function renderWorkflowTemplate(options: InitTemplateOptions = {}): string {
-  const actionRef = options.actionRef?.trim() || "v0.2.0";
+  const actionRef = options.actionRef?.trim() || DEFAULT_ACTION_REF;
   const mode: ActionMode = options.mode === "gate" ? "gate" : "summary";
   const enableDefer = Boolean(options.enableDefer);
 
@@ -100,6 +101,8 @@ ai_bot_policy:
   enabled: true
   downgrade_nits: true
   max_rounds: 2
+  # Bot comments with no severity rating (e.g. Copilot): collapse | needs_triage
+  unrated: collapse
   known_bots:
     - coderabbitai[bot]
     - cursor[bot]

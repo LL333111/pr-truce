@@ -47,6 +47,9 @@ ai_bot_policy:
   downgrade_nits: true
   # Suppress new non-critical AI review comments after round 2
   max_rounds: 2
+  # Bot comments with no severity rating (e.g. Copilot): "collapse" lists them under a collapsed
+  # "AI suggestions — unrated" section that never blocks; "needs_triage" asks a human to confirm each
+  unrated: collapse
   known_bots:
     - coderabbitai[bot]
     - cursor[bot]

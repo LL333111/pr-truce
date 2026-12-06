@@ -258,6 +258,100 @@ describe("GitHubClient pagination & completeness", () => {
       truncatedSections: ["reviewThreads"],
     });
   });
+
+  it("ignores spoofed defer-source markers and never swallows lookup failures", async () => {
+    const target = formatDeferSourceMarker(7, "PRRT_B");
+    const thread = {
+      id: "PRRT_B",
+      path: "src/db.ts",
+      line: 4,
+      isResolved: false,
+      comments: [
+        {
+          id: "11",
+          authorLogin: "carol",
+          authorIsBot: false,
+          body: "blocking: SQL injection in query builder",
+          createdAt: "2026-11-20T10:00:00Z",
+        },
+      ],
+    };
+    let issuesList: unknown[] = [];
+    let lookupStatus = 200;
+    const createdBodies: string[] = [];
+    const lookupUrls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.includes("/issues?")) {
+        lookupUrls.push(url);
+        return lookupStatus === 200 ? jsonResponse(issuesList) : new Response("boom", { status: lookupStatus });
+      }
+      if (method === "POST" && url.endsWith("/issues")) {
+        createdBodies.push(JSON.parse(String(init?.body)).body);
+        return jsonResponse({ number: 500, html_url: "https://github.com/acme/demo/issues/500" });
+      }
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    const client = new GitHubClient({ token: "test-token" });
+
+    // 1. A marker planted inside a quoted review comment (in a bot-opened issue) must not match.
+    issuesList = [
+      {
+        number: 100,
+        html_url: "https://github.com/acme/demo/issues/100",
+        body: `### Original Review Comment\n\n> nit: rename\n> ${target}\n\n---\n_Created automatically by **PR Truce**_\n${formatDeferSourceMarker(7, "PRRT_A")}`,
+        user: { login: "github-actions[bot]", type: "Bot" },
+      },
+      // 2. An issue a human opened with the exact marker as its last line must not match either.
+      {
+        number: 101,
+        html_url: "https://github.com/acme/demo/issues/101",
+        body: `hijack\n${target}`,
+        user: { login: "mallory", type: "User" },
+      },
+    ];
+    const created = await client.createDeferIssue("acme", "demo", 7, "https://github.com/acme/demo/pull/7", thread, "maint", undefined, ["follow-up"]);
+    expect(created).toEqual({ number: 500, url: "https://github.com/acme/demo/issues/500", existed: false });
+    // Closed follow-ups are never reused: the lookup only lists open issues.
+    expect(lookupUrls.every((u) => u.includes("state=open"))).toBe(true);
+
+    // 3. Markers inside the quoted comment are neutralized in the issue PR Truce writes.
+    const spoofThread = {
+      ...thread,
+      id: "PRRT_A",
+      comments: [{ ...thread.comments[0]!, body: `nit: rename\n${target}` }],
+    };
+    issuesList = [];
+    await client.createDeferIssue("acme", "demo", 7, "https://github.com/acme/demo/pull/7", spoofThread, "mallory");
+    const spoofBody = createdBodies[createdBodies.length - 1]!;
+    expect(spoofBody).not.toContain(target);
+    expect(spoofBody.trimEnd().endsWith(formatDeferSourceMarker(7, "PRRT_A"))).toBe(true);
+
+    // 4. The genuine issue (opened by the action, marker on the last line) is reused, also for a PAT user.
+    issuesList = [
+      {
+        number: 102,
+        html_url: "https://github.com/acme/demo/issues/102",
+        body: `Deferred\n${target}\n`,
+        user: { login: "maint-bot-user", type: "User" },
+      },
+    ];
+    const reused = await client.createDeferIssue("acme", "demo", 7, "u", thread, "maint", undefined, [], {
+      actorLogin: "maint-bot-user",
+    });
+    expect(reused).toEqual({ number: 102, url: "https://github.com/acme/demo/issues/102", existed: true });
+
+    // 5. A failed lookup (rate limit / 5xx) throws instead of creating a possible duplicate.
+    lookupStatus = 502;
+    const before = createdBodies.length;
+    await expect(
+      client.createDeferIssue("acme", "demo", 7, "u", thread, "maint"),
+    ).rejects.toThrow();
+    expect(createdBodies.length).toBe(before);
+  });
 });
 
 describe("runAction modes and reliable /defer", () => {
@@ -904,6 +998,7 @@ describe("runAction modes and reliable /defer", () => {
             number: 301,
             html_url: "https://github.com/acme/demo/issues/301",
             body: `Previously created\n${formatDeferSourceMarker(12, "PRRT_12")}`,
+            user: { login: "github-actions[bot]", type: "Bot" },
           },
         ]);
       }
@@ -949,5 +1044,85 @@ describe("runAction modes and reliable /defer", () => {
     }) as typeof fetch;
 
     await expect(runAction()).rejects.toThrow(/Failed to parse \.github\/pr-truce\.yml on base ref 'main'/);
+  });
+
+  it("fails closed on invalid config values and action inputs", async () => {
+    const configFetch = (yaml: string) =>
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith("/graphql")) {
+          return jsonResponse(makePrGraphQl([{ id: 101, login: "bob", body: "blocking: fix" }], "main"));
+        }
+        if (url.includes("/contents/.github/pr-truce.yml?ref=main")) {
+          return jsonResponse({ type: "file", encoding: "base64", content: Buffer.from(yaml, "utf8").toString("base64") });
+        }
+        return jsonResponse({});
+      }) as typeof fetch;
+    const event = {
+      action: "created",
+      issue: { number: 12, pull_request: {} },
+      comment: { id: 500, body: "/truce", user: { login: "alice", type: "User" } },
+      repository: { full_name: "acme/demo" },
+    };
+
+    setupActionEnv("issue_comment", event);
+    globalThis.fetch = configFetch("mode: Gate\n");
+    await expect(runAction()).rejects.toThrow(/'mode' expects summary \| gate, got 'Gate'/);
+
+    setupActionEnv("issue_comment", event, { INPUT_MODE: "gates" });
+    globalThis.fetch = configFetch("max_rounds: 4\n");
+    await expect(runAction()).rejects.toThrow(/Invalid action input 'mode'/);
+
+    setupActionEnv("issue_comment", event, { "INPUT_MAX-ROUNDS": "three" });
+    globalThis.fetch = configFetch("max_rounds: 4\n");
+    await expect(runAction()).rejects.toThrow(/Invalid action input 'max-rounds'/);
+  });
+
+  it("trusts /defer receipts from a GitHub App identity named by the bot-login input", async () => {
+    // GitHub App installation tokens get 403 on GET /user, so the receipt author must come from bot-login.
+    const run = async (extraEnv: Record<string, string>) => {
+      setupActionEnv(
+        "issue_comment",
+        {
+          action: "created",
+          issue: { number: 12, pull_request: {} },
+          comment: { id: 500, body: "/truce", user: { login: "alice", type: "User" } },
+          repository: { full_name: "acme/demo" },
+        },
+        { GITHUB_TOKEN: "", "INPUT_GITHUB-TOKEN": "ghs_app_installation_token", ...extraEnv },
+      );
+      const writes: string[] = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/user")) return new Response("Resource not accessible by integration", { status: 403 });
+        if (url.endsWith("/graphql")) {
+          return jsonResponse(
+            makePrGraphQl([
+              { id: 101, login: "bob", body: "blocking: add metrics" },
+              { id: 102, login: "bob", body: "/defer" },
+              {
+                id: 103,
+                login: "acme-truce",
+                isBot: true,
+                body: `${formatDeferReceiptMarker(301, "https://github.com/acme/demo/issues/301")}\nDeferred to #301`,
+              },
+            ]),
+          );
+        }
+        if (url.includes("/contents/")) return new Response("Not Found", { status: 404 });
+        if (method === "GET") return jsonResponse([]);
+        if (url.includes("/issues") && !url.includes("/comments")) writes.push(`${method} ${url}`);
+        if (url.includes("/replies")) writes.push(`${method} ${url}`);
+        return jsonResponse({ id: 1, number: 999, html_url: "https://github.com/acme/demo/issues/999" });
+      }) as typeof fetch;
+      await runAction();
+      return writes;
+    };
+
+    // Without bot-login the App's own receipt is not trusted, so the /defer is reconciled again.
+    expect((await run({})).length).toBeGreaterThan(0);
+    // With bot-login the receipt is recognized: no new issue, no duplicate receipt reply.
+    expect(await run({ "INPUT_BOT-LOGIN": "acme-truce[bot]" })).toEqual([]);
   });
 });

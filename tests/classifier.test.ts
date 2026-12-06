@@ -651,7 +651,7 @@ describe("classifyThread", () => {
     );
     expect(geminiLow.severity).toBe("non_blocking");
 
-    // Unrecognized AI bot comment mentioning "bug workaround" without badge -> needs_triage in R1, ai-capped in R3
+    // Unrated AI bot comment mentioning "bug workaround" -> collapsed ai-unrated in R1 (default), ai-capped in R3
     const copilotR1 = classifyThread(
       makeThread("You could simplify this bug workaround using Array.from.", {
         author: "copilot-pull-request-reviewer[bot]",
@@ -660,7 +660,28 @@ describe("classifyThread", () => {
       1,
       DEFAULT_CONFIG,
     );
-    expect(copilotR1.severity).toBe("needs_triage");
+    expect(copilotR1.severity).toBe("non_blocking");
+    expect(copilotR1.label).toBe("ai-unrated");
+
+    // ai_bot_policy.unrated: needs_triage restores per-comment human confirmation
+    const copilotTriage = classifyThread(
+      makeThread("You could simplify this bug workaround using Array.from.", {
+        author: "copilot-pull-request-reviewer[bot]",
+        isBot: true,
+      }),
+      1,
+      mergeConfig({ ai_bot_policy: { unrated: "needs_triage" } }),
+    );
+    expect(copilotTriage.severity).toBe("needs_triage");
+
+    // A maintainer's /blocking reply promotes an unrated AI comment to Must fix
+    const unratedThread = makeThread("Possible off-by-one in the pagination loop.", {
+      author: "copilot-pull-request-reviewer[bot]",
+      isBot: true,
+      replies: [{ author: "bob", body: "/blocking" }],
+    });
+    unratedThread.comments[1]!.authorAssociation = "MEMBER";
+    expect(classifyThread(unratedThread, 1, DEFAULT_CONFIG, "alice").severity).toBe("blocking");
 
     const copilotR3 = classifyThread(
       makeThread("You could simplify this bug workaround using Array.from.", {
@@ -677,6 +698,44 @@ describe("classifyThread", () => {
     expect(
       extractSummary('<img src="badge.svg" alt="high" />\nActual problem description here.'),
     ).toBe("Actual problem description here.");
+  });
+
+  it("reads CodeRabbit severity from every header shape seen on real PRs (2025–2026)", () => {
+    const cr = (body: string, round = 1) =>
+      classifyThread(makeThread(body, { author: "coderabbitai[bot]", isBot: true }), round, DEFAULT_CONFIG);
+
+    // Current format (Nov 2026+): <picture> icon inside the bold level badge, preceded by a hidden marker.
+    const picture = (color: string, level: string) =>
+      `<!-- coderabbit-ai-generated:v1 -->\n**<picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/${color}-16.svg" width="16" height="16" align="absmiddle" alt=""></picture> ${level}** · **Functional Correctness** · **Quick win**\n\n**Translate the contribution copy.**`;
+    expect(cr(picture("amber", "Minor")).severity).toBe("non_blocking");
+    const current = cr(picture("orange", "Major"));
+    expect(current.severity).toBe("blocking");
+    expect(current.summary).toBe("Translate the contribution copy.");
+
+    // Category-first format (Jul–Oct 2026): level is the second badge.
+    const catFirstMajor = cr(
+      "_🎯 Functional Correctness_ | _🟠 Major_ | _⚡ Quick win_\n\n**Register the `Deferred` before its coroutine starts.**\n\n`scope.async` can finish first.",
+    );
+    expect(catFirstMajor.severity).toBe("blocking");
+    expect(catFirstMajor.label).toBe("ai-major");
+    expect(catFirstMajor.summary).toMatch(/^Register the Deferred before/);
+    expect(cr("_📐 Maintainability & Code Quality_ | _🔵 Trivial_ | _⚡ Quick win_\n\n**Rename x.**").severity).toBe(
+      "non_blocking",
+    );
+    expect(cr("_🗄️ Data Integrity & Integration_ | _🟡 Minor_ | _🏋️ Heavy lift_\n\n**Set the APK size.**").label).toBe(
+      "ai-minor",
+    );
+    // Past ai_bot_policy.max_rounds a Minor is capped, while a category-first Major still blocks.
+    expect(cr("_🗄️ Data Integrity & Integration_ | _🟡 Minor_ | _🏋️ Heavy lift_\n\n**Set the APK size.**", 9).label).toBe(
+      "ai-capped",
+    );
+    expect(cr("_🎯 Functional Correctness_ | _🟠 Major_ | _⚡ Quick win_\n\n**Fix it.**", 9).severity).toBe("blocking");
+
+    // Legacy format (2025): `_⚠️ Potential issue_ | _🟠 Major_`.
+    expect(cr("_⚠️ Potential issue_ | _🟠 Major_\n\n**Null check missing.**").severity).toBe("blocking");
+
+    // A prose line that merely mentions "major" is not a badge row.
+    expect(cr("This is a major refactor | consider splitting it into smaller PRs.").label).toBe("ai-unrated");
   });
 
   it("rejects defer receipts authored by unrelated third-party bots", () => {

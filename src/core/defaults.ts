@@ -38,6 +38,7 @@ export const DEFAULT_CONFIG: TruceConfig = {
     enabled: true,
     downgrade_nits: true,
     max_rounds: 2,
+    unrated: "collapse",
     known_bots: [
       "coderabbitai[bot]",
       "cursor[bot]",
@@ -152,6 +153,10 @@ export function mergeConfig(partial?: DeepPartial<TruceConfig> | null): TruceCon
         input.ai_bot_policy?.known_bots,
         DEFAULT_CONFIG.ai_bot_policy.known_bots,
       ),
+      unrated:
+        input.ai_bot_policy?.unrated === "needs_triage" || input.ai_bot_policy?.unrated === "collapse"
+          ? input.ai_bot_policy.unrated
+          : DEFAULT_CONFIG.ai_bot_policy.unrated,
     },
     defer: {
       enabled: asBoolean(input.defer?.enabled, DEFAULT_CONFIG.defer.enabled),

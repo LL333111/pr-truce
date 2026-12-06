@@ -183,9 +183,11 @@ export function evaluateConvergence(
     (t) => t.severity === "blocking" && t.thread.isResolved,
   );
   const resolvedThreads = classifiedThreads.filter((t) => t.thread.isResolved && !t.isDeferred);
-  const unresolvedNonBlocking = classifiedThreads.filter(
+  const unresolvedNonBlockingAll = classifiedThreads.filter(
     (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred,
   );
+  const unresolvedAiUnrated = unresolvedNonBlockingAll.filter((t) => t.label === "ai-unrated");
+  const unresolvedNonBlocking = unresolvedNonBlockingAll.filter((t) => t.label !== "ai-unrated");
   const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const postRoundOneThreads = classifiedThreads.filter((t) => t.isPostRoundOne);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
@@ -259,19 +261,31 @@ export function evaluateConvergence(
     }
   }
 
+  // A CHANGES_REQUESTED review body is itself a must-fix item unless the same review also opened at
+  // least one blocking inline thread (then those threads carry the request, and counting the body
+  // too would double-count it). A review whose inline threads are all nits or awaiting confirmation
+  // must not let its body be dropped: that would pass the gate while changes are still requested.
+  const blockingThreadIds = new Set(
+    classifiedThreads
+      .filter((ct) => ct.severity === "blocking" || ct.isDeferred)
+      .map((ct) => ct.thread.id),
+  );
   const bodyOnlyChangeRequests = activeChangeRequests.filter((rev) => {
     if (rev.body.trim().length === 0) return false;
-    const revMs = toMs(rev.submittedAt);
     const revAuthorLower = rev.authorLogin.toLowerCase();
-    const hasInlineThread = pr.threads.some((t) => {
+    const revMs = toMs(rev.submittedAt);
+    const coveredByBlockingThread = pr.threads.some((t) => {
       const root = t.comments[0];
-      if (!root) return false;
+      if (!root || !blockingThreadIds.has(t.id)) return false;
+      if (root.reviewId) return root.reviewId === rev.id;
+      // Older snapshots without review ids: fall back to same author, created at or before submit.
       return (
         root.authorLogin.toLowerCase() === revAuthorLower &&
-        Math.abs(toMs(root.createdAt) - revMs) <= 60_000
+        toMs(root.createdAt) <= revMs + 60_000 &&
+        revMs - toMs(root.createdAt) <= 24 * 60 * 60_000
       );
     });
-    return !hasInlineThread;
+    return !coveredByBlockingThread;
   });
 
   // Compute Attention Set
@@ -305,6 +319,11 @@ export function evaluateConvergence(
   if (unresolvedNonBlocking.length > 0) {
     notes.push(
       `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`,
+    );
+  }
+  if (unresolvedAiUnrated.length > 0) {
+    notes.push(
+      `${unresolvedAiUnrated.length} unrated AI ${unresolvedAiUnrated.length === 1 ? "suggestion" : "suggestions"}`,
     );
   }
   if (deferredThreads.length > 0) {
@@ -416,6 +435,7 @@ export function evaluateConvergence(
     resolvedBlocking,
     resolvedThreads,
     unresolvedNonBlocking,
+    unresolvedAiUnrated,
     deferredThreads,
     postRoundOneThreads,
     lockedContractItems,

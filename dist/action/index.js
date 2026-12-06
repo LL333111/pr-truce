@@ -7409,6 +7409,7 @@ var DEFAULT_CONFIG = {
     enabled: true,
     downgrade_nits: true,
     max_rounds: 2,
+    unrated: "collapse",
     known_bots: [
       "coderabbitai[bot]",
       "cursor[bot]",
@@ -7494,7 +7495,8 @@ function mergeConfig(partial) {
       known_bots: asStringArray(
         input.ai_bot_policy?.known_bots,
         DEFAULT_CONFIG.ai_bot_policy.known_bots
-      )
+      ),
+      unrated: input.ai_bot_policy?.unrated === "needs_triage" || input.ai_bot_policy?.unrated === "collapse" ? input.ai_bot_policy.unrated : DEFAULT_CONFIG.ai_bot_policy.unrated
     },
     defer: {
       enabled: asBoolean(input.defer?.enabled, DEFAULT_CONFIG.defer.enabled),
@@ -7542,7 +7544,8 @@ var SCHEMA_SPEC = {
     enabled: "boolean",
     downgrade_nits: "boolean",
     max_rounds: "number",
-    known_bots: "string[]"
+    known_bots: "string[]",
+    unrated: "string"
   },
   defer: {
     enabled: "boolean",
@@ -7570,14 +7573,47 @@ function matchesExpectedType(value, expected) {
   if (expected === "string") return typeof value === "string";
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
-function validateConfigWarnings(raw) {
-  if (raw === null || raw === void 0) return [];
-  if (typeof raw !== "object" || Array.isArray(raw)) {
-    return ["Top-level config must be a YAML mapping/object."];
+var NUMBER_MINIMUMS = {
+  max_rounds: 1,
+  max_thread_replies: 2,
+  lock_contract_round: 1,
+  "ai_bot_policy.max_rounds": 1
+};
+var ENUM_VALUES = {
+  mode: ["summary", "gate"],
+  "classification.unlabeled_mode": ["triage", "review_state", "blocking", "non_blocking"],
+  "defer.allowed_authors": ["reviewer_or_maintainer", "maintainer", "anyone"],
+  "ai_bot_policy.unrated": ["collapse", "needs_triage"]
+};
+function describeType(value) {
+  if (Array.isArray(value)) return "list";
+  if (value === null) return "null";
+  return typeof value;
+}
+function checkValue(path, value, expected, errors) {
+  if (!matchesExpectedType(value, expected)) {
+    errors.push(`Config key '${path}' expects ${expected}, got ${describeType(value)} (${JSON.stringify(value)}).`);
+    return;
   }
+  const allowed = ENUM_VALUES[path];
+  if (allowed && !allowed.includes(String(value))) {
+    errors.push(`Config key '${path}' expects ${allowed.join(" | ")}, got '${String(value)}'.`);
+    return;
+  }
+  const min = NUMBER_MINIMUMS[path];
+  if (min !== void 0 && (typeof value !== "number" || value < min)) {
+    errors.push(`Config key '${path}' must be >= ${min}, got ${String(value)}.`);
+  }
+}
+function validateConfig(raw) {
+  const errors = [];
   const warnings = [];
-  const obj = raw;
-  for (const [key, val] of Object.entries(obj)) {
+  if (raw === null || raw === void 0) return { errors, warnings };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    errors.push("Top-level config must be a YAML mapping/object.");
+    return { errors, warnings };
+  }
+  for (const [key, val] of Object.entries(raw)) {
     if (val === void 0) continue;
     const spec = SCHEMA_SPEC[key];
     if (!spec) {
@@ -7585,46 +7621,37 @@ function validateConfigWarnings(raw) {
       continue;
     }
     if (typeof spec === "string") {
-      if (!matchesExpectedType(val, spec)) {
-        warnings.push(`Config key '${key}' expects ${spec}, got ${typeof val}.`);
-      } else if (key === "mode" && val !== "summary" && val !== "gate") {
-        warnings.push(`Config key 'mode' expects 'summary' | 'gate', got '${String(val)}'.`);
-      }
-    } else {
-      if (typeof val !== "object" || val === null || Array.isArray(val)) {
-        warnings.push(`Config section '${key}' expects an object.`);
+      checkValue(key, val, spec, errors);
+      continue;
+    }
+    if (val === null) continue;
+    if (typeof val !== "object" || Array.isArray(val)) {
+      errors.push(`Config section '${key}' expects a mapping, got ${describeType(val)}.`);
+      continue;
+    }
+    for (const [subKey, subVal] of Object.entries(val)) {
+      if (subVal === void 0) continue;
+      const subSpec = spec[subKey];
+      if (!subSpec) {
+        warnings.push(`Unknown config key '${key}.${subKey}'.`);
         continue;
       }
-      for (const [subKey, subVal] of Object.entries(val)) {
-        if (subVal === void 0) continue;
-        const subSpec = spec[subKey];
-        if (!subSpec) {
-          warnings.push(`Unknown config key '${key}.${subKey}'.`);
-          continue;
-        }
-        if (!matchesExpectedType(subVal, subSpec)) {
-          warnings.push(`Config key '${key}.${subKey}' expects ${subSpec}, got ${typeof subVal}.`);
-        } else if (key === "classification" && subKey === "unlabeled_mode" && !["triage", "review_state", "blocking", "non_blocking"].includes(String(subVal))) {
-          warnings.push(
-            `Config key 'classification.unlabeled_mode' expects triage | review_state | blocking | non_blocking, got '${String(subVal)}'.`
-          );
-        } else if (key === "defer" && subKey === "allowed_authors" && !["reviewer_or_maintainer", "maintainer", "anyone"].includes(String(subVal))) {
-          warnings.push(
-            `Config key 'defer.allowed_authors' expects reviewer_or_maintainer | maintainer | anyone, got '${String(subVal)}'.`
-          );
-        }
-      }
+      checkValue(`${key}.${subKey}`, subVal, subSpec, errors);
     }
   }
-  return warnings;
+  return { errors, warnings };
 }
-function parseConfigYaml(yamlContent, onWarn = (msg) => console.warn(`[pr-truce] Config warning: ${msg}`)) {
+function parseConfigYaml(yamlContent, onWarn = (msg) => console.warn(`[pr-truce] Config warning: ${msg}`), options = {}) {
   if (!yamlContent.trim()) {
     return mergeConfig();
   }
   const parsed = (0, import_yaml.parse)(yamlContent);
-  for (const warning of validateConfigWarnings(parsed)) {
-    onWarn(warning);
+  const { errors, warnings } = validateConfig(parsed);
+  if (options.strict && errors.length > 0) {
+    throw new Error(`Invalid config: ${errors.join(" ")}`);
+  }
+  for (const message of [...errors, ...warnings]) {
+    onWarn(message);
   }
   return mergeConfig(
     parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
@@ -7655,6 +7682,12 @@ function cleanHeaderLine(line) {
 }
 function stripLeadingNonLetters(segment) {
   return segment.replace(/^[^a-zA-Z]+/, "").trim();
+}
+function isBadgeRow(segments) {
+  return segments.length >= 2 && segments.length <= 5 && segments.every((seg) => {
+    const s = stripLeadingNonLetters(seg);
+    return s.length > 0 && s.length <= 40 && !/[.!?:]/.test(s);
+  });
 }
 function mapCodeRabbitLevel(level) {
   const norm = level.toLowerCase();
@@ -7705,6 +7738,14 @@ function classifyCodeRabbitLine(line) {
     const seg1LevelMatch = seg1Clean.match(CODERABBIT_LEVEL_RE);
     if (seg1LevelMatch?.[1]) {
       return mapCodeRabbitLevel(seg1LevelMatch[1]);
+    }
+  }
+  if (isBadgeRow(segments)) {
+    for (const seg of segments.slice(1)) {
+      const levelMatch = stripLeadingNonLetters(seg).match(CODERABBIT_LEVEL_RE);
+      if (levelMatch?.[1]) {
+        return mapCodeRabbitLevel(levelMatch[1]);
+      }
     }
   }
   if (CODERABBIT_LEGACY_ISSUE_RE.test(seg0Clean)) {
@@ -7864,7 +7905,7 @@ function isMetadataBadgeLine(line) {
     const segments = cleaned.split(/\s*[·|]\s*/).map((s) => stripLeadingNonLetters(s)).filter((s) => s.length > 0);
     if (segments.length >= 2 && segments.every((seg) => seg.length <= 40 && !/[.!?]$/.test(seg))) {
       const first = segments[0];
-      if (CODERABBIT_LEVEL_RE.test(first) || CODERABBIT_LEGACY_CATEGORIES.has(first.toLowerCase())) {
+      if (CODERABBIT_LEVEL_RE.test(first) || CODERABBIT_LEGACY_CATEGORIES.has(first.toLowerCase()) || segments.length <= 5 && segments.slice(1).some((seg) => CODERABBIT_LEVEL_RE.test(seg))) {
         return true;
       }
     }
@@ -7922,6 +7963,9 @@ function formatDeferReceiptMarker(issueNumber, issueUrl) {
 }
 function formatDeferSourceMarker(prNumber, threadId) {
   return `<!-- pr-truce:defer-source pr=${prNumber} thread=${threadId} -->`;
+}
+function neutralizePrTruceMarkers(text) {
+  return text.replace(/<!--(\s*pr-truce:)/gi, "&lt;!--$1");
 }
 function stripQuotedAndFenced(body) {
   return body.replace(/```[\s\S]*?```/g, "").replace(/~~~[\s\S]*?~~~/g, "").replace(/^[ \t]*>.*$/gm, "");
@@ -8312,6 +8356,17 @@ function classifyThread(thread, originRound, config, prAuthor, options = {}) {
           severity: "needs_triage",
           label: aiBadge.label,
           reason: aiBadge.reason,
+          isBotOrigin: true,
+          isDeferred: false,
+          deferPending: deferPending || void 0,
+          suppressedByAiCap: false,
+          summary
+        };
+      } else if (config.ai_bot_policy.unrated === "collapse") {
+        return {
+          severity: "non_blocking",
+          label: "ai-unrated",
+          reason: "AI reviewer gave no severity rating \u2014 listed under AI suggestions (unrated); reply /blocking to promote",
           isBotOrigin: true,
           isDeferred: false,
           deferPending: deferPending || void 0,
@@ -8743,9 +8798,11 @@ function evaluateConvergence(pr, config, options = {}) {
     (t) => t.severity === "blocking" && t.thread.isResolved
   );
   const resolvedThreads = classifiedThreads.filter((t) => t.thread.isResolved && !t.isDeferred);
-  const unresolvedNonBlocking = classifiedThreads.filter(
+  const unresolvedNonBlockingAll = classifiedThreads.filter(
     (t) => t.severity === "non_blocking" && !t.thread.isResolved && !t.isDeferred
   );
+  const unresolvedAiUnrated = unresolvedNonBlockingAll.filter((t) => t.label === "ai-unrated");
+  const unresolvedNonBlocking = unresolvedNonBlockingAll.filter((t) => t.label !== "ai-unrated");
   const deferredThreads = classifiedThreads.filter((t) => t.isDeferred);
   const postRoundOneThreads = classifiedThreads.filter((t) => t.isPostRoundOne);
   const lockedContractItems = classifiedThreads.filter((t) => t.isLockedContractItem);
@@ -8807,16 +8864,20 @@ function evaluateConvergence(pr, config, options = {}) {
       activeChangeRequests.push(entry.review);
     }
   }
+  const blockingThreadIds = new Set(
+    classifiedThreads.filter((ct) => ct.severity === "blocking" || ct.isDeferred).map((ct) => ct.thread.id)
+  );
   const bodyOnlyChangeRequests = activeChangeRequests.filter((rev) => {
     if (rev.body.trim().length === 0) return false;
-    const revMs = toMs2(rev.submittedAt);
     const revAuthorLower = rev.authorLogin.toLowerCase();
-    const hasInlineThread = pr.threads.some((t) => {
+    const revMs = toMs2(rev.submittedAt);
+    const coveredByBlockingThread = pr.threads.some((t) => {
       const root = t.comments[0];
-      if (!root) return false;
-      return root.authorLogin.toLowerCase() === revAuthorLower && Math.abs(toMs2(root.createdAt) - revMs) <= 6e4;
+      if (!root || !blockingThreadIds.has(t.id)) return false;
+      if (root.reviewId) return root.reviewId === rev.id;
+      return root.authorLogin.toLowerCase() === revAuthorLower && toMs2(root.createdAt) <= revMs + 6e4 && revMs - toMs2(root.createdAt) <= 24 * 60 * 6e4;
     });
-    return !hasInlineThread;
+    return !coveredByBlockingThread;
   });
   const attention = computeAttentionState(
     pr,
@@ -8840,6 +8901,11 @@ function evaluateConvergence(pr, config, options = {}) {
   if (unresolvedNonBlocking.length > 0) {
     notes.push(
       `${unresolvedNonBlocking.length} non-blocking ${unresolvedNonBlocking.length === 1 ? "nit" : "nits"} ignored`
+    );
+  }
+  if (unresolvedAiUnrated.length > 0) {
+    notes.push(
+      `${unresolvedAiUnrated.length} unrated AI ${unresolvedAiUnrated.length === 1 ? "suggestion" : "suggestions"}`
     );
   }
   if (deferredThreads.length > 0) {
@@ -8921,6 +8987,7 @@ function evaluateConvergence(pr, config, options = {}) {
     resolvedBlocking,
     resolvedThreads,
     unresolvedNonBlocking,
+    unresolvedAiUnrated,
     deferredThreads,
     postRoundOneThreads,
     lockedContractItems,
@@ -9041,6 +9108,23 @@ function renderDashboard(state, config) {
     }
     lines.push("");
   }
+  if (state.unresolvedAiUnrated.length > 0) {
+    lines.push(
+      `<details><summary>AI suggestions \u2014 unrated (${state.unresolvedAiUnrated.length})</summary>`
+    );
+    lines.push("");
+    lines.push(
+      "_The AI reviewer gave these no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._"
+    );
+    lines.push("");
+    for (const item of state.unresolvedAiUnrated) {
+      const bot = (item.thread.comments[0]?.authorLogin ?? "bot").replace(/\[bot\]$/, "");
+      lines.push(`- \`${bot}\` ${formatSummaryText(item)} \u2014 ${formatLocation(item)}`);
+    }
+    lines.push("");
+    lines.push("</details>");
+    lines.push("");
+  }
   if (state.deferredThreads.length > 0) {
     lines.push(
       `<details><summary>Deferred to follow-up issues (${state.deferredThreads.length})</summary>`
@@ -9109,6 +9193,10 @@ function renderDashboard(state, config) {
   }
   return lines.join("\n");
 }
+
+// src/core/version.ts
+var PR_TRUCE_VERSION = "0.3.0";
+var DEFAULT_ACTION_REF = `v${PR_TRUCE_VERSION}`;
 
 // src/github/client.ts
 var PR_SNAPSHOT_QUERY = `
@@ -9179,7 +9267,7 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
               url
               authorAssociation
               author { __typename login }
-              pullRequestReview { state }
+              pullRequestReview { id state }
             }
           }
         }
@@ -9267,7 +9355,7 @@ query PrTruceThreadsPage($owner: String!, $repo: String!, $number: Int!, $after:
               url
               authorAssociation
               author { __typename login }
-              pullRequestReview { state }
+              pullRequestReview { id state }
             }
           }
         }
@@ -9290,7 +9378,7 @@ query PrTruceThreadCommentsPage($threadId: ID!, $after: String!) {
           url
           authorAssociation
           author { __typename login }
-          pullRequestReview { state }
+          pullRequestReview { id state }
         }
       }
     }
@@ -9369,7 +9457,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
                 url
                 authorAssociation
                 author { __typename login }
-                pullRequestReview { state }
+                pullRequestReview { id state }
               }
             }
           }
@@ -9405,7 +9493,8 @@ function mapThreadComment(cm, fallbackDate) {
     body: cm.body ?? "",
     createdAt: cm.createdAt ?? fallbackDate,
     url: cm.url,
-    reviewState: cm.pullRequestReview?.state
+    reviewState: cm.pullRequestReview?.state,
+    reviewId: typeof cm.pullRequestReview?.id === "string" ? cm.pullRequestReview.id : void 0
   };
 }
 function mapReviewThread(t, fallbackDate) {
@@ -9493,7 +9582,7 @@ var GitHubClient = class {
     const h = {
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
-      "User-Agent": "pr-truce/0.2.0",
+      "User-Agent": `pr-truce/${PR_TRUCE_VERSION}`,
       "X-GitHub-Api-Version": "2022-11-28"
     };
     if (this.token) {
@@ -9787,7 +9876,8 @@ var GitHubClient = class {
           body: c.body ?? "",
           createdAt: c.created_at,
           url: c.html_url,
-          reviewState: c.pull_request_review_id ? reviewStateById.get(c.pull_request_review_id) : void 0
+          reviewState: c.pull_request_review_id ? reviewStateById.get(c.pull_request_review_id) : void 0,
+          reviewId: c.pull_request_review_id ? String(c.pull_request_review_id) : void 0
         });
       }
       snapshots.push({
@@ -9864,21 +9954,24 @@ var GitHubClient = class {
     );
     return { id: created.id, updated: false };
   }
-  async findExistingDeferIssue(owner, repo, prNumber, threadId, labels = []) {
+  async findExistingDeferIssue(owner, repo, prNumber, threadId, labels = [], options = {}) {
     const marker = formatDeferSourceMarker(prNumber, threadId);
+    const actorLower = options.actorLogin?.toLowerCase();
     const labelParam = labels[0] ? `&labels=${encodeURIComponent(labels[0])}` : "";
     const MAX_ISSUE_PAGES = 5;
     for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
       const issues = await this.rest(
         "GET",
-        `/repos/${owner}/${repo}/issues?state=all&per_page=100&sort=created&direction=desc&page=${page}${labelParam}`
+        `/repos/${owner}/${repo}/issues?state=open&per_page=100&sort=created&direction=desc&page=${page}${labelParam}`
       );
       if (!Array.isArray(issues)) {
         break;
       }
       for (const item of issues) {
         if (item.pull_request !== void 0) continue;
-        if (typeof item.body === "string" && item.body.includes(marker) && typeof item.number === "number" && typeof item.html_url === "string") {
+        const authorTrusted = item.user?.type === "Bot" || Boolean(actorLower && item.user?.login?.toLowerCase() === actorLower);
+        if (!authorTrusted) continue;
+        if (typeof item.body === "string" && item.body.trimEnd().endsWith(marker) && typeof item.number === "number" && typeof item.html_url === "string") {
           return { number: item.number, url: item.html_url };
         }
       }
@@ -9888,9 +9981,14 @@ var GitHubClient = class {
     }
     return null;
   }
-  async createDeferIssue(owner, repo, prNumber, prUrl, thread, requestedBy, customTitle, labels = []) {
-    const existing = await this.findExistingDeferIssue(owner, repo, prNumber, thread.id, labels).catch(
-      () => null
+  async createDeferIssue(owner, repo, prNumber, prUrl, thread, requestedBy, customTitle, labels = [], options = {}) {
+    const existing = await this.findExistingDeferIssue(
+      owner,
+      repo,
+      prNumber,
+      thread.id,
+      labels,
+      options
     );
     if (existing) {
       return { number: existing.number, url: existing.url, existed: true };
@@ -9907,7 +10005,7 @@ var GitHubClient = class {
       "",
       "### Original Review Comment",
       "",
-      ...(root?.body ?? "(no content)").split(/\r?\n/).map((line) => `> ${line}`),
+      ...neutralizePrTruceMarkers(root?.body ?? "(no content)").split(/\r?\n/).map((line) => `> ${line}`),
       "",
       "---",
       "_Created automatically by **PR Truce** to keep PR reviews converging._",
@@ -10020,7 +10118,7 @@ async function loadTrustedConfig(client, owner, repo, baseRef, configPath, maxRo
     const raw = await client.fetchFileContent(owner, repo, configPath, baseRef);
     if (raw !== null) {
       try {
-        config = parseConfigYaml(raw);
+        config = parseConfigYaml(raw, void 0, { strict: true });
       } catch (err) {
         throw new Error(
           `Failed to parse ${configPath} on base ref '${baseRef}': ${err instanceof Error ? err.message : String(err)}`
@@ -10037,14 +10135,19 @@ async function loadTrustedConfig(client, owner, repo, baseRef, configPath, maxRo
     config = mergeConfig();
     console.log("[pr-truce] PR baseRef unavailable; using built-in config defaults.");
   }
-  if (modeOverride === "summary" || modeOverride === "gate") {
-    config = { ...config, mode: modeOverride };
-  }
-  if (maxRoundsOverride) {
-    const parsed = Number.parseInt(maxRoundsOverride, 10);
-    if (Number.isFinite(parsed) && parsed >= 1) {
-      config = { ...config, max_rounds: parsed };
+  const mode = modeOverride?.trim();
+  if (mode) {
+    if (mode !== "summary" && mode !== "gate") {
+      throw new Error(`Invalid action input 'mode': expected summary | gate, got '${mode}'.`);
     }
+    config = { ...config, mode };
+  }
+  const maxRounds = maxRoundsOverride?.trim();
+  if (maxRounds) {
+    if (!/^\d+$/.test(maxRounds) || Number.parseInt(maxRounds, 10) < 1) {
+      throw new Error(`Invalid action input 'max-rounds': expected an integer >= 1, got '${maxRounds}'.`);
+    }
+    config = { ...config, max_rounds: Number.parseInt(maxRounds, 10) };
   }
   return config;
 }
@@ -10093,7 +10196,13 @@ async function runAction() {
     console.log(`[pr-truce] Skipping PR #${pr.number} because state is ${pr.state}.`);
     return;
   }
-  const trustedActorLogin = await client.fetchViewerLogin().catch(() => void 0);
+  const botLoginInput = getInput("bot-login").trim();
+  const trustedActorLogin = botLoginInput || await client.fetchViewerLogin().catch(() => void 0);
+  if (!trustedActorLogin && token && token !== process.env.GITHUB_TOKEN) {
+    console.warn(
+      "[pr-truce] Could not determine the token's own login. If this is a GitHub App token, set the `bot-login` input (e.g. `my-app[bot]`) so PR Truce recognizes its own /defer receipts."
+    );
+  }
   const config = await loadTrustedConfig(
     client,
     owner,
@@ -10167,7 +10276,8 @@ Could not defer this thread: ${auth.reason} The item remains active.`
           targetThread,
           requester,
           inspection.customTitle,
-          config.defer.issue_labels
+          config.defer.issue_labels,
+          { actorLogin: trustedActorLogin }
         );
         let resolved = false;
         if (config.defer.resolve_thread && targetThread.id.startsWith("PRRT_")) {

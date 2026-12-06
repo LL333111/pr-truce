@@ -1,7 +1,7 @@
 {
   "name": "pr-truce",
-  "version": "0.2.0",
-  "description": "End 12-round PR ping-pong. A zero-server PR convergence engine, GitHub Action referee, and repo ping-pong audit CLI.",
+  "version": "0.3.0",
+  "description": "Turn AI and human PR review comments into one Must-fix list. Reads CodeRabbit, Gemini, Copilot and Cursor severity, folds nits, /defer to issues. Zero-server GitHub Action + audit CLI.",
   "keywords": [
     "github-action",
     "code-review",
@@ -11,6 +11,8 @@
     "devex",
     "pr-review",
     "ai-code-review",
+    "coderabbit",
+    "copilot",
     "cli"
   ],
   "license": "MIT",

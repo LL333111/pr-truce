@@ -132,6 +132,25 @@ export function renderDashboard(state: ConvergenceState, config: TruceConfig): s
     lines.push("");
   }
 
+  // Collapsed: AI suggestions without a severity rating (never block; promote with /blocking)
+  if (state.unresolvedAiUnrated.length > 0) {
+    lines.push(
+      `<details><summary>AI suggestions — unrated (${state.unresolvedAiUnrated.length})</summary>`,
+    );
+    lines.push("");
+    lines.push(
+      "_The AI reviewer gave these no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._",
+    );
+    lines.push("");
+    for (const item of state.unresolvedAiUnrated) {
+      const bot = (item.thread.comments[0]?.authorLogin ?? "bot").replace(/\[bot\]$/, "");
+      lines.push(`- \`${bot}\` ${formatSummaryText(item)} — ${formatLocation(item)}`);
+    }
+    lines.push("");
+    lines.push("</details>");
+    lines.push("");
+  }
+
   // Collapsed: Deferred to follow-up issues
   if (state.deferredThreads.length > 0) {
     lines.push(

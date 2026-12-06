@@ -8,7 +8,12 @@ import type {
   ReviewThread,
   ThreadComment,
 } from "../core/types.js";
-import { extractSummary, formatDeferSourceMarker } from "../core/classifier.js";
+import {
+  extractSummary,
+  formatDeferSourceMarker,
+  neutralizePrTruceMarkers,
+} from "../core/classifier.js";
+import { PR_TRUCE_VERSION } from "../core/version.js";
 
 export interface GitHubClientOptions {
   token?: string;
@@ -95,7 +100,7 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
               url
               authorAssociation
               author { __typename login }
-              pullRequestReview { state }
+              pullRequestReview { id state }
             }
           }
         }
@@ -186,7 +191,7 @@ query PrTruceThreadsPage($owner: String!, $repo: String!, $number: Int!, $after:
               url
               authorAssociation
               author { __typename login }
-              pullRequestReview { state }
+              pullRequestReview { id state }
             }
           }
         }
@@ -210,7 +215,7 @@ query PrTruceThreadCommentsPage($threadId: ID!, $after: String!) {
           url
           authorAssociation
           author { __typename login }
-          pullRequestReview { state }
+          pullRequestReview { id state }
         }
       }
     }
@@ -291,7 +296,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
                 url
                 authorAssociation
                 author { __typename login }
-                pullRequestReview { state }
+                pullRequestReview { id state }
               }
             }
           }
@@ -331,6 +336,7 @@ function mapThreadComment(cm: any, fallbackDate: string): ThreadComment {
     createdAt: cm.createdAt ?? fallbackDate,
     url: cm.url,
     reviewState: cm.pullRequestReview?.state as ReviewState | undefined,
+    reviewId: typeof cm.pullRequestReview?.id === "string" ? cm.pullRequestReview.id : undefined,
   };
 }
 
@@ -435,7 +441,7 @@ export class GitHubClient {
     const h: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
-      "User-Agent": "pr-truce/0.2.0",
+      "User-Agent": `pr-truce/${PR_TRUCE_VERSION}`,
       "X-GitHub-Api-Version": "2022-11-28",
     };
     if (this.token) {
@@ -819,6 +825,7 @@ export class GitHubClient {
           reviewState: c.pull_request_review_id
             ? reviewStateById.get(c.pull_request_review_id)
             : undefined,
+          reviewId: c.pull_request_review_id ? String(c.pull_request_review_id) : undefined,
         });
       }
 
@@ -919,15 +926,19 @@ export class GitHubClient {
     prNumber: number,
     threadId: string,
     labels: string[] = [],
+    options: { actorLogin?: string } = {},
   ): Promise<{ number: number; url: string } | null> {
+    // Open issues only: a closed follow-up was finished or dropped on purpose, so a new /defer of the
+    // same thread must open a fresh issue rather than point at the closed one.
     const marker = formatDeferSourceMarker(prNumber, threadId);
+    const actorLower = options.actorLogin?.toLowerCase();
     const labelParam = labels[0] ? `&labels=${encodeURIComponent(labels[0])}` : "";
     const MAX_ISSUE_PAGES = 5;
 
     for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
       const issues = await this.rest<unknown>(
         "GET",
-        `/repos/${owner}/${repo}/issues?state=all&per_page=100&sort=created&direction=desc&page=${page}${labelParam}`,
+        `/repos/${owner}/${repo}/issues?state=open&per_page=100&sort=created&direction=desc&page=${page}${labelParam}`,
       );
       if (!Array.isArray(issues)) {
         break;
@@ -937,11 +948,19 @@ export class GitHubClient {
         html_url?: unknown;
         body?: unknown;
         pull_request?: unknown;
+        user?: { login?: string; type?: string } | null;
       }>) {
         if (item.pull_request !== undefined) continue;
+        // Only issues PR Truce itself opened count: a bot account (GITHUB_TOKEN / GitHub App) or the
+        // token's own user (PAT). A human cannot plant a marker by opening an issue themselves.
+        const authorTrusted =
+          item.user?.type === "Bot" ||
+          Boolean(actorLower && item.user?.login?.toLowerCase() === actorLower);
+        if (!authorTrusted) continue;
+        // The marker is always the last line PR Truce writes; quoted review text is neutralized.
         if (
           typeof item.body === "string" &&
-          item.body.includes(marker) &&
+          item.body.trimEnd().endsWith(marker) &&
           typeof item.number === "number" &&
           typeof item.html_url === "string"
         ) {
@@ -965,9 +984,17 @@ export class GitHubClient {
     requestedBy: string,
     customTitle?: string,
     labels: string[] = [],
+    options: { actorLogin?: string } = {},
   ): Promise<{ number: number; url: string; existed: boolean }> {
-    const existing = await this.findExistingDeferIssue(owner, repo, prNumber, thread.id, labels).catch(
-      () => null,
+    // Let lookup failures (rate limit, 5xx) propagate: the caller keeps the thread blocking and
+    // posts a retry hint, which is safer than risking a duplicate issue.
+    const existing = await this.findExistingDeferIssue(
+      owner,
+      repo,
+      prNumber,
+      thread.id,
+      labels,
+      options,
     );
     if (existing) {
       return { number: existing.number, url: existing.url, existed: true };
@@ -989,7 +1016,7 @@ export class GitHubClient {
       "",
       "### Original Review Comment",
       "",
-      ...(root?.body ?? "(no content)")
+      ...neutralizePrTruceMarkers(root?.body ?? "(no content)")
         .split(/\r?\n/)
         .map((line) => `> ${line}`),
       "",

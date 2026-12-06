@@ -1,5 +1,5 @@
 name: "PR Truce"
-description: "End 12-round PR ping-pong: blocking-only merge gates, round-1 contract locking, /defer to issue, and automatic circuit breakers."
+description: "One Must-fix list from AI and human PR reviews: reads bot severity, folds nits, /defer to issues."
 author: "pr-truce contributors"
 
 branding:
@@ -20,6 +20,9 @@ inputs:
     required: false
   max-rounds:
     description: "Override max review rounds before tripping the circuit breaker."
+    required: false
+  bot-login:
+    description: "Login PR Truce posts as when github-token is a GitHub App token (e.g. 'my-app[bot]'). Needed so it recognizes its own /defer receipts; not needed for GITHUB_TOKEN or a PAT."
     required: false
   dry-run:
     description: "If 'true', compute and log the convergence dashboard without mutating GitHub."
