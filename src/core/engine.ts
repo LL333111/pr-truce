@@ -18,6 +18,7 @@ import {
 import {
   computeAttentionState,
   computeRoundMilestones,
+  isSoloReviewPr,
   resolveThreadOriginRound,
 } from "./rounds.js";
 
@@ -91,6 +92,7 @@ export function evaluateConvergence(
   options: { trustedActorLogin?: string } = {},
 ): ConvergenceState {
   const milestones = computeRoundMilestones(pr, config);
+  const soloReview = isSoloReviewPr(pr, config);
   const currentRound = milestones.length;
   const completeness: SnapshotCompleteness = pr.completeness ?? {
     complete: true,
@@ -382,6 +384,11 @@ export function evaluateConvergence(
       gateTitle = `0 blocking left (${notes.join(", ")}) · ${gateRoundSuffix}`;
       gateSummary = `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.`;
     }
+  } else if (currentRound === 0 && soloReview) {
+    statusHeadline = "### PR Truce · No reviews yet";
+    gateTitle = "No reviews yet · nothing blocking";
+    gateSummary =
+      "No reviewer is requested and no AI reviewer has commented yet; nothing blocks merging.";
   } else if (currentRound === 0) {
     statusHeadline = "### PR Truce · Waiting for initial review";
     gateTitle = "Waiting for initial review";
@@ -444,6 +451,7 @@ export function evaluateConvergence(
     aiSuppressedThreads,
     activeChangeRequests,
     bodyOnlyChangeRequests,
+    soloReview,
     statusHeadline,
     circuitBreaker,
     gate,

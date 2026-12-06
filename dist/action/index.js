@@ -8449,13 +8449,22 @@ function buildPushTimestamps(pr) {
   entries.sort((a, b) => a.ms - b.ms);
   return entries;
 }
+function isSoloReviewPr(pr, config) {
+  const authorLower = pr.authorLogin.toLowerCase();
+  const isHuman = (login, isBot) => login.toLowerCase() !== authorLower && !isBotAccount(login, isBot) && !isKnownBot(login, isBot, config);
+  if (pr.requestedReviewers.some((r) => r.toLowerCase() !== authorLower)) return false;
+  if (pr.reviews.some((r) => isHuman(r.authorLogin, r.authorIsBot))) return false;
+  return !pr.threads.some((t) => t.comments.some((c) => isHuman(c.authorLogin, c.authorIsBot)));
+}
 function computeRoundMilestones(pr, config) {
   const authorLower = pr.authorLogin.toLowerCase();
+  const fromAiReviewers = isSoloReviewPr(pr, config);
+  const countsAsReviewer = (login, isBot) => fromAiReviewers ? isKnownBot(login, isBot, config) : !isBotAccount(login, isBot) && !isKnownBot(login, isBot, config);
   const feedbackEvents = [];
   for (const review of pr.reviews) {
     if (review.authorLogin.toLowerCase() === authorLower) continue;
     if (review.state === "PENDING" || review.state === "DISMISSED") continue;
-    if (isBotAccount(review.authorLogin, review.authorIsBot) || isKnownBot(review.authorLogin, review.authorIsBot, config)) {
+    if (!countsAsReviewer(review.authorLogin, review.authorIsBot)) {
       continue;
     }
     feedbackEvents.push({
@@ -8470,7 +8479,7 @@ function computeRoundMilestones(pr, config) {
     const root = thread.comments[0];
     if (!root) continue;
     if (root.authorLogin.toLowerCase() === authorLower) continue;
-    if (isBotAccount(root.authorLogin, root.authorIsBot) || isKnownBot(root.authorLogin, root.authorIsBot, config)) {
+    if (!countsAsReviewer(root.authorLogin, root.authorIsBot)) {
       continue;
     }
     const ms = toMs(root.createdAt);
@@ -8563,6 +8572,28 @@ function computeAttentionState(pr, milestones, unresolvedBlocking, config, unres
     };
   }
   const authorLower = pr.authorLogin.toLowerCase();
+  if (isSoloReviewPr(pr, config)) {
+    const mustFix = unresolvedBlocking.length + bodyOnlyChangeRequestsCount;
+    if (mustFix > 0) {
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        reason: `${mustFix} must-fix item(s) from AI review`
+      };
+    }
+    if (unresolvedNeedsTriage.length > 0) {
+      return {
+        waitingOn: "author",
+        actors: [pr.authorLogin],
+        reason: `${unresolvedNeedsTriage.length} AI comment(s) to confirm \u2014 fix them, or reply /non-blocking`
+      };
+    }
+    return {
+      waitingOn: "ready",
+      actors: [pr.authorLogin],
+      reason: milestones.length > 0 ? "Nothing blocking left from AI review; no human reviewer requested" : "No reviewer requested and nothing blocking"
+    };
+  }
   const latestDecisionByReviewer = /* @__PURE__ */ new Map();
   const humanReviewersSet = /* @__PURE__ */ new Set();
   for (const r of pr.reviews) {
@@ -8733,6 +8764,7 @@ function findLatestSyncResolution(pr, config) {
 }
 function evaluateConvergence(pr, config, options = {}) {
   const milestones = computeRoundMilestones(pr, config);
+  const soloReview = isSoloReviewPr(pr, config);
   const currentRound = milestones.length;
   const completeness = pr.completeness ?? {
     complete: true,
@@ -8947,6 +8979,10 @@ function evaluateConvergence(pr, config, options = {}) {
       gateTitle = `0 blocking left (${notes.join(", ")}) \xB7 ${gateRoundSuffix}`;
       gateSummary = `No confirmed blocking items remain, though ${unresolvedNeedsTriage.length} unlabeled thread(s) still await confirmation.`;
     }
+  } else if (currentRound === 0 && soloReview) {
+    statusHeadline = "### PR Truce \xB7 No reviews yet";
+    gateTitle = "No reviews yet \xB7 nothing blocking";
+    gateSummary = "No reviewer is requested and no AI reviewer has commented yet; nothing blocks merging.";
   } else if (currentRound === 0) {
     statusHeadline = "### PR Truce \xB7 Waiting for initial review";
     gateTitle = "Waiting for initial review";
@@ -8996,6 +9032,7 @@ function evaluateConvergence(pr, config, options = {}) {
     aiSuppressedThreads,
     activeChangeRequests,
     bodyOnlyChangeRequests,
+    soloReview,
     statusHeadline,
     circuitBreaker,
     gate
