@@ -1,6 +1,6 @@
 # pr-truce
 
-Cap pull request reviews at 3 rounds. A zero-server GitHub Action and read-only audit CLI for teams stuck in multi-round review ping-pong (human or AI).
+Turn AI and human review comments into one **Must fix** list. A zero-server GitHub Action that reads each AI reviewer's own severity rating, folds the nits and unrated suggestions out of the way, and keeps PRs from looping through review round after review round.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/LL333111/pr-truce/ci.yml?style=flat-square&label=CI)](https://github.com/LL333111/pr-truce/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LL333111/pr-truce?style=flat-square&label=release)](https://github.com/LL333111/pr-truce/releases)
@@ -10,9 +10,19 @@ Cap pull request reviews at 3 rounds. A zero-server GitHub Action and read-only 
 
 ## Why
 
-A pull request we worked on grew across 18 review rounds, 34 commits, and 70 files before we finally closed it unmerged to restart with agreed scope and review criteria. The reviews weren't petty nitpicks—they were thorough `[P1]` verification checks—but because scope kept expanding mid-PR without a locked Round-1 contract, a fast way to split follow-ups, or an early circuit breaker, every push triggered another full review cycle. Add open style nits and AI review bots that re-comment on every push, and PRs easily stall.
+AI review bots now comment on every push. CodeRabbit, Gemini Code Assist, Copilot and Cursor each mark severity differently, or not at all, so a race condition sits in the same list as a rename suggestion, and nobody can tell at a glance what actually has to change before merge. Every push brings a fresh batch, and the PR goes another round.
 
-`pr-truce` replaces informal review norms with a small state machine running inside GitHub Actions: a first-screen **Must fix** checklist, honest **Needs confirmation** triage, one-reply `/defer` to GitHub Issues, AI bot noise capping, and an optional 3-round circuit breaker.
+We hit the human side of this too: one pull request grew across 18 review rounds, 34 commits and 70 files before we closed it unmerged and restarted. The reviews were careful `[P1]` checks, but with no agreed list of what blocked the merge and no quick way to split follow-ups out, every push started another full review cycle.
+
+`pr-truce` keeps one sticky comment on each PR that answers "what must change before merge?":
+
+- **Must fix:** human blocking comments, `CHANGES_REQUESTED` reviews, and AI comments the bot itself rated Critical/Major/high.
+- **Needs confirmation:** unlabeled human comments, so a real bug is never silently hidden.
+- **Folded away:** nits, AI Minor/Trivial/low comments, and AI comments with no rating at all (most Copilot comments).
+- **`/defer`:** one reply turns a thread into a linked follow-up issue.
+- **Optional circuit breaker:** flag PRs that pass 3 review rounds.
+
+On 1,107 real inline comments from 89 public repositories (December 2026), the classification matched the bot's own rating on all 400 CodeRabbit and all 400 Gemini comments.
 
 ## Quick start
 
@@ -97,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: LL333111/pr-truce@v0.2.0
+      - uses: LL333111/pr-truce@v0.3.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -123,6 +133,14 @@ What the sticky PR comment looks like:
 
 #### Must fix (1)
 - [ ] `blocking` Split retry worker to async queue — `src/webhooks/retry.ts:48`
+
+<details><summary>AI suggestions — unrated (1)</summary>
+
+_The AI reviewer gave these no severity, so they don't block. A maintainer can reply `/blocking` in a thread to promote one._
+
+- `copilot-pull-request-reviewer` Consider extracting the backoff loop into a helper — `src/webhooks/retry.ts:71`
+
+</details>
 
 <details><summary>Non-blocking / nits (2)</summary>
 

@@ -9705,9 +9705,13 @@ function renderReviewMarkdown(report, target = "review-md") {
   return lines.join("\n");
 }
 
+// src/core/version.ts
+var PR_TRUCE_VERSION = "0.3.0";
+var DEFAULT_ACTION_REF = `v${PR_TRUCE_VERSION}`;
+
 // src/core/templates.ts
 function renderWorkflowTemplate(options = {}) {
-  const actionRef = options.actionRef?.trim() || "v0.2.0";
+  const actionRef = options.actionRef?.trim() || DEFAULT_ACTION_REF;
   const mode = options.mode === "gate" ? "gate" : "summary";
   const enableDefer = Boolean(options.enableDefer);
   const issuesLine = enableDefer ? "  issues: write" : "  # issues: write   # Uncomment to enable /defer issue creation";
@@ -10215,7 +10219,7 @@ var GitHubClient = class {
     const h = {
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
-      "User-Agent": "pr-truce/0.2.0",
+      "User-Agent": `pr-truce/${PR_TRUCE_VERSION}`,
       "X-GitHub-Api-Version": "2022-11-28"
     };
     if (this.token) {
@@ -11107,7 +11111,7 @@ function writeOutFile(outFile, content, force) {
 }
 function printHelp() {
   console.log(`
-pr-truce \u2014 cap pull request reviews at 3 rounds
+pr-truce \u2014 one Must-fix list from AI and human PR review comments
 
 Usage:
   pr-truce audit <owner/repo> [options]     Diagnose PR review ping-pong in a GitHub repo
@@ -11138,7 +11142,7 @@ Init Options:
   --mode <mode>        Action mode: summary | gate (default: summary)
   --defer              Also grant issues:write in workflow for /defer issue creation
   --max-rounds <n>     Circuit breaker threshold in rounds (default: 3)
-  --ref <tag>          GitHub Action version tag (default: v0.2.0)
+  --ref <tag>          GitHub Action version tag (default: ${DEFAULT_ACTION_REF})
   --force              Overwrite existing workflow/config files
 
 Demo Options:
@@ -11299,7 +11303,7 @@ async function runDistill(target, flags) {
 function runInit(flags) {
   const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
   const maxRounds = parsePositiveInt(flags["max-rounds"], 3);
-  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.2.0";
+  const actionRef = typeof flags.ref === "string" ? flags.ref : DEFAULT_ACTION_REF;
   const mode = String(flags.mode ?? "summary").toLowerCase() === "gate" ? "gate" : "summary";
   const enableDefer = flags.defer === true;
   const force = flags.force === true;

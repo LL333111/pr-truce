@@ -13,6 +13,7 @@ import {
   formatDeferSourceMarker,
   neutralizePrTruceMarkers,
 } from "../core/classifier.js";
+import { PR_TRUCE_VERSION } from "../core/version.js";
 
 export interface GitHubClientOptions {
   token?: string;
@@ -440,7 +441,7 @@ export class GitHubClient {
     const h: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
-      "User-Agent": "pr-truce/0.2.0",
+      "User-Agent": `pr-truce/${PR_TRUCE_VERSION}`,
       "X-GitHub-Api-Version": "2022-11-28",
     };
     if (this.token) {

@@ -9751,9 +9751,13 @@ function renderReviewMarkdown(report, target = "review-md") {
   return lines.join("\n");
 }
 
+// src/core/version.ts
+var PR_TRUCE_VERSION = "0.3.0";
+var DEFAULT_ACTION_REF = `v${PR_TRUCE_VERSION}`;
+
 // src/core/templates.ts
 function renderWorkflowTemplate(options = {}) {
-  const actionRef = options.actionRef?.trim() || "v0.2.0";
+  const actionRef = options.actionRef?.trim() || DEFAULT_ACTION_REF;
   const mode = options.mode === "gate" ? "gate" : "summary";
   const enableDefer = Boolean(options.enableDefer);
   const issuesLine = enableDefer ? "  issues: write" : "  # issues: write   # Uncomment to enable /defer issue creation";
@@ -9878,8 +9882,10 @@ dashboard:
 }
 export {
   DASHBOARD_MARKER,
+  DEFAULT_ACTION_REF,
   DEFAULT_CONFIG,
   DEFER_ERROR_MARKER,
+  PR_TRUCE_VERSION,
   classifyAiBotComment,
   classifyThread,
   computeAttentionState,

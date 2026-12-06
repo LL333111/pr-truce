@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_ACTION_REF,
   DEFAULT_CONFIG,
   distillRulesFromPrs,
   evaluateConvergence,
@@ -32,7 +33,7 @@ function writeOutFile(outFile: string, content: string, force: boolean): void {
 
 function printHelp(): void {
   console.log(`
-pr-truce — cap pull request reviews at 3 rounds
+pr-truce — one Must-fix list from AI and human PR review comments
 
 Usage:
   pr-truce audit <owner/repo> [options]     Diagnose PR review ping-pong in a GitHub repo
@@ -63,7 +64,7 @@ Init Options:
   --mode <mode>        Action mode: summary | gate (default: summary)
   --defer              Also grant issues:write in workflow for /defer issue creation
   --max-rounds <n>     Circuit breaker threshold in rounds (default: 3)
-  --ref <tag>          GitHub Action version tag (default: v0.2.0)
+  --ref <tag>          GitHub Action version tag (default: ${DEFAULT_ACTION_REF})
   --force              Overwrite existing workflow/config files
 
 Demo Options:
@@ -253,7 +254,7 @@ async function runDistill(target: string | undefined, flags: Record<string, stri
 function runInit(flags: Record<string, string | boolean>): void {
   const targetDir = resolve(typeof flags.dir === "string" ? flags.dir : process.cwd());
   const maxRounds = parsePositiveInt(flags["max-rounds"], 3);
-  const actionRef = typeof flags.ref === "string" ? flags.ref : "v0.2.0";
+  const actionRef = typeof flags.ref === "string" ? flags.ref : DEFAULT_ACTION_REF;
   const mode: ActionMode = String(flags.mode ?? "summary").toLowerCase() === "gate" ? "gate" : "summary";
   const enableDefer = flags.defer === true;
   const force = flags.force === true;

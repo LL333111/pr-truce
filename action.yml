@@ -1,5 +1,5 @@
 name: "PR Truce"
-description: "End 12-round PR ping-pong: blocking-only merge gates, round-1 contract locking, /defer to issue, and automatic circuit breakers."
+description: "One Must-fix list from AI and human PR reviews: reads bot severity, folds nits, /defer to issues."
 author: "pr-truce contributors"
 
 branding:

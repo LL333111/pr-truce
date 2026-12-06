@@ -9194,6 +9194,10 @@ function renderDashboard(state, config) {
   return lines.join("\n");
 }
 
+// src/core/version.ts
+var PR_TRUCE_VERSION = "0.3.0";
+var DEFAULT_ACTION_REF = `v${PR_TRUCE_VERSION}`;
+
 // src/github/client.ts
 var PR_SNAPSHOT_QUERY = `
 query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
@@ -9578,7 +9582,7 @@ var GitHubClient = class {
     const h = {
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
-      "User-Agent": "pr-truce/0.2.0",
+      "User-Agent": `pr-truce/${PR_TRUCE_VERSION}`,
       "X-GitHub-Api-Version": "2022-11-28"
     };
     if (this.token) {

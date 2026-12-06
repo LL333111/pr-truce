@@ -1,4 +1,5 @@
 import type { ActionMode } from "./types.js";
+import { DEFAULT_ACTION_REF } from "./version.js";
 
 export interface InitTemplateOptions {
   actionRef?: string;
@@ -8,7 +9,7 @@ export interface InitTemplateOptions {
 }
 
 export function renderWorkflowTemplate(options: InitTemplateOptions = {}): string {
-  const actionRef = options.actionRef?.trim() || "v0.2.0";
+  const actionRef = options.actionRef?.trim() || DEFAULT_ACTION_REF;
   const mode: ActionMode = options.mode === "gate" ? "gate" : "summary";
   const enableDefer = Boolean(options.enableDefer);
 
