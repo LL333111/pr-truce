@@ -769,4 +769,69 @@ describe("evaluateConvergence", () => {
     expect(emptyCrState.gate.title).toContain("0 blocking threads left (changes requested)");
     expect(emptyCrState.gate.title).not.toContain("Ready to converge");
   });
+
+  it("keeps a CHANGES_REQUESTED review body as must-fix unless the same review opened a blocking thread", () => {
+    const crReview = {
+      id: "PRR_cr",
+      authorLogin: "bob",
+      authorIsBot: false,
+      state: "CHANGES_REQUESTED" as const,
+      submittedAt: "2026-11-20T10:05:00Z",
+      body: "Please split the module; this design will not work.",
+    };
+    const inlineThread = (body: string, isResolved: boolean, createdAt = "2026-11-20T10:05:00Z") => ({
+      id: "t-inline",
+      path: "src/limit.ts",
+      line: 3,
+      isResolved,
+      comments: [
+        {
+          id: "c-inline",
+          authorLogin: "bob",
+          authorIsBot: false,
+          body,
+          createdAt,
+          reviewState: "CHANGES_REQUESTED" as const,
+          reviewId: "PRR_cr",
+        },
+      ],
+    });
+    const cfg = mergeConfig({ mode: "gate" });
+
+    // 1. Body + only a nit inline thread: the body still blocks (previously the nit thread hid it and the gate passed).
+    const nitOnly = evaluateConvergence(basePr({ reviews: [crReview], threads: [inlineThread("nit: rename x", false)] }), cfg);
+    expect(nitOnly.bodyOnlyChangeRequests).toHaveLength(1);
+    expect(nitOnly.gate.passed).toBe(false);
+    expect(nitOnly.statusHeadline).toContain("1 blocking left");
+    expect(renderDashboard(nitOnly, cfg)).toContain("Please split the module");
+
+    // 2. Body + blocking thread drafted 5 minutes before submit: counted once, not twice.
+    const drafted = evaluateConvergence(
+      basePr({
+        reviews: [{ ...crReview, body: "See inline comments." }],
+        threads: [inlineThread("blocking: race in refill()", false, "2026-11-20T10:00:00Z")],
+      }),
+      cfg,
+    );
+    expect(drafted.bodyOnlyChangeRequests).toHaveLength(0);
+    expect(drafted.unresolvedBlocking).toHaveLength(1);
+    expect(drafted.statusHeadline).toContain("1 blocking left");
+
+    // 3. Same review once its blocking thread is resolved: no extra must-fix item from the body.
+    const resolved = evaluateConvergence(
+      basePr({
+        reviews: [{ ...crReview, body: "See inline comments." }],
+        threads: [inlineThread("blocking: race in refill()", true, "2026-11-20T10:00:00Z")],
+      }),
+      cfg,
+    );
+    expect(resolved.bodyOnlyChangeRequests).toHaveLength(0);
+
+    // 4. A blocking thread from an earlier review does not cover a newer change request's body.
+    const olderThread = inlineThread("blocking: old item", false);
+    olderThread.comments[0]!.reviewId = "PRR_older";
+    const unrelated = evaluateConvergence(basePr({ reviews: [crReview], threads: [olderThread] }), cfg);
+    expect(unrelated.bodyOnlyChangeRequests).toHaveLength(1);
+    expect(unrelated.statusHeadline).toContain("2 blocking left");
+  });
 });

@@ -7656,6 +7656,12 @@ function cleanHeaderLine(line) {
 function stripLeadingNonLetters(segment) {
   return segment.replace(/^[^a-zA-Z]+/, "").trim();
 }
+function isBadgeRow(segments) {
+  return segments.length >= 2 && segments.length <= 5 && segments.every((seg) => {
+    const s = stripLeadingNonLetters(seg);
+    return s.length > 0 && s.length <= 40 && !/[.!?:]/.test(s);
+  });
+}
 function mapCodeRabbitLevel(level) {
   const norm = level.toLowerCase();
   if (norm === "critical") {
@@ -7705,6 +7711,14 @@ function classifyCodeRabbitLine(line) {
     const seg1LevelMatch = seg1Clean.match(CODERABBIT_LEVEL_RE);
     if (seg1LevelMatch?.[1]) {
       return mapCodeRabbitLevel(seg1LevelMatch[1]);
+    }
+  }
+  if (isBadgeRow(segments)) {
+    for (const seg of segments.slice(1)) {
+      const levelMatch = stripLeadingNonLetters(seg).match(CODERABBIT_LEVEL_RE);
+      if (levelMatch?.[1]) {
+        return mapCodeRabbitLevel(levelMatch[1]);
+      }
     }
   }
   if (CODERABBIT_LEGACY_ISSUE_RE.test(seg0Clean)) {
@@ -7864,7 +7878,7 @@ function isMetadataBadgeLine(line) {
     const segments = cleaned.split(/\s*[·|]\s*/).map((s) => stripLeadingNonLetters(s)).filter((s) => s.length > 0);
     if (segments.length >= 2 && segments.every((seg) => seg.length <= 40 && !/[.!?]$/.test(seg))) {
       const first = segments[0];
-      if (CODERABBIT_LEVEL_RE.test(first) || CODERABBIT_LEGACY_CATEGORIES.has(first.toLowerCase())) {
+      if (CODERABBIT_LEVEL_RE.test(first) || CODERABBIT_LEGACY_CATEGORIES.has(first.toLowerCase()) || segments.length <= 5 && segments.slice(1).some((seg) => CODERABBIT_LEVEL_RE.test(seg))) {
         return true;
       }
     }
@@ -7922,6 +7936,9 @@ function formatDeferReceiptMarker(issueNumber, issueUrl) {
 }
 function formatDeferSourceMarker(prNumber, threadId) {
   return `<!-- pr-truce:defer-source pr=${prNumber} thread=${threadId} -->`;
+}
+function neutralizePrTruceMarkers(text) {
+  return text.replace(/<!--(\s*pr-truce:)/gi, "&lt;!--$1");
 }
 function stripQuotedAndFenced(body) {
   return body.replace(/```[\s\S]*?```/g, "").replace(/~~~[\s\S]*?~~~/g, "").replace(/^[ \t]*>.*$/gm, "");
@@ -8807,16 +8824,20 @@ function evaluateConvergence(pr, config, options = {}) {
       activeChangeRequests.push(entry.review);
     }
   }
+  const blockingThreadIds = new Set(
+    classifiedThreads.filter((ct) => ct.severity === "blocking" || ct.isDeferred).map((ct) => ct.thread.id)
+  );
   const bodyOnlyChangeRequests = activeChangeRequests.filter((rev) => {
     if (rev.body.trim().length === 0) return false;
-    const revMs = toMs2(rev.submittedAt);
     const revAuthorLower = rev.authorLogin.toLowerCase();
-    const hasInlineThread = pr.threads.some((t) => {
+    const revMs = toMs2(rev.submittedAt);
+    const coveredByBlockingThread = pr.threads.some((t) => {
       const root = t.comments[0];
-      if (!root) return false;
-      return root.authorLogin.toLowerCase() === revAuthorLower && Math.abs(toMs2(root.createdAt) - revMs) <= 6e4;
+      if (!root || !blockingThreadIds.has(t.id)) return false;
+      if (root.reviewId) return root.reviewId === rev.id;
+      return root.authorLogin.toLowerCase() === revAuthorLower && toMs2(root.createdAt) <= revMs + 6e4 && revMs - toMs2(root.createdAt) <= 24 * 60 * 6e4;
     });
-    return !hasInlineThread;
+    return !coveredByBlockingThread;
   });
   const attention = computeAttentionState(
     pr,
@@ -9179,7 +9200,7 @@ query PrTruceSnapshot($owner: String!, $repo: String!, $number: Int!) {
               url
               authorAssociation
               author { __typename login }
-              pullRequestReview { state }
+              pullRequestReview { id state }
             }
           }
         }
@@ -9267,7 +9288,7 @@ query PrTruceThreadsPage($owner: String!, $repo: String!, $number: Int!, $after:
               url
               authorAssociation
               author { __typename login }
-              pullRequestReview { state }
+              pullRequestReview { id state }
             }
           }
         }
@@ -9290,7 +9311,7 @@ query PrTruceThreadCommentsPage($threadId: ID!, $after: String!) {
           url
           authorAssociation
           author { __typename login }
-          pullRequestReview { state }
+          pullRequestReview { id state }
         }
       }
     }
@@ -9369,7 +9390,7 @@ query PrTruceRecentPrs($owner: String!, $repo: String!, $first: Int!, $after: St
                 url
                 authorAssociation
                 author { __typename login }
-                pullRequestReview { state }
+                pullRequestReview { id state }
               }
             }
           }
@@ -9405,7 +9426,8 @@ function mapThreadComment(cm, fallbackDate) {
     body: cm.body ?? "",
     createdAt: cm.createdAt ?? fallbackDate,
     url: cm.url,
-    reviewState: cm.pullRequestReview?.state
+    reviewState: cm.pullRequestReview?.state,
+    reviewId: typeof cm.pullRequestReview?.id === "string" ? cm.pullRequestReview.id : void 0
   };
 }
 function mapReviewThread(t, fallbackDate) {
@@ -9787,7 +9809,8 @@ var GitHubClient = class {
           body: c.body ?? "",
           createdAt: c.created_at,
           url: c.html_url,
-          reviewState: c.pull_request_review_id ? reviewStateById.get(c.pull_request_review_id) : void 0
+          reviewState: c.pull_request_review_id ? reviewStateById.get(c.pull_request_review_id) : void 0,
+          reviewId: c.pull_request_review_id ? String(c.pull_request_review_id) : void 0
         });
       }
       snapshots.push({
@@ -9864,8 +9887,9 @@ var GitHubClient = class {
     );
     return { id: created.id, updated: false };
   }
-  async findExistingDeferIssue(owner, repo, prNumber, threadId, labels = []) {
+  async findExistingDeferIssue(owner, repo, prNumber, threadId, labels = [], options = {}) {
     const marker = formatDeferSourceMarker(prNumber, threadId);
+    const actorLower = options.actorLogin?.toLowerCase();
     const labelParam = labels[0] ? `&labels=${encodeURIComponent(labels[0])}` : "";
     const MAX_ISSUE_PAGES = 5;
     for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
@@ -9878,7 +9902,9 @@ var GitHubClient = class {
       }
       for (const item of issues) {
         if (item.pull_request !== void 0) continue;
-        if (typeof item.body === "string" && item.body.includes(marker) && typeof item.number === "number" && typeof item.html_url === "string") {
+        const authorTrusted = item.user?.type === "Bot" || Boolean(actorLower && item.user?.login?.toLowerCase() === actorLower);
+        if (!authorTrusted) continue;
+        if (typeof item.body === "string" && item.body.trimEnd().endsWith(marker) && typeof item.number === "number" && typeof item.html_url === "string") {
           return { number: item.number, url: item.html_url };
         }
       }
@@ -9888,9 +9914,14 @@ var GitHubClient = class {
     }
     return null;
   }
-  async createDeferIssue(owner, repo, prNumber, prUrl, thread, requestedBy, customTitle, labels = []) {
-    const existing = await this.findExistingDeferIssue(owner, repo, prNumber, thread.id, labels).catch(
-      () => null
+  async createDeferIssue(owner, repo, prNumber, prUrl, thread, requestedBy, customTitle, labels = [], options = {}) {
+    const existing = await this.findExistingDeferIssue(
+      owner,
+      repo,
+      prNumber,
+      thread.id,
+      labels,
+      options
     );
     if (existing) {
       return { number: existing.number, url: existing.url, existed: true };
@@ -9907,7 +9938,7 @@ var GitHubClient = class {
       "",
       "### Original Review Comment",
       "",
-      ...(root?.body ?? "(no content)").split(/\r?\n/).map((line) => `> ${line}`),
+      ...neutralizePrTruceMarkers(root?.body ?? "(no content)").split(/\r?\n/).map((line) => `> ${line}`),
       "",
       "---",
       "_Created automatically by **PR Truce** to keep PR reviews converging._",
@@ -10167,7 +10198,8 @@ Could not defer this thread: ${auth.reason} The item remains active.`
           targetThread,
           requester,
           inspection.customTitle,
-          config.defer.issue_labels
+          config.defer.issue_labels,
+          { actorLogin: trustedActorLogin }
         );
         let resolved = false;
         if (config.defer.resolve_thread && targetThread.id.startsWith("PRRT_")) {

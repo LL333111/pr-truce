@@ -39,6 +39,14 @@ export function formatDeferSourceMarker(prNumber: number, threadId: string): str
   return `<!-- pr-truce:defer-source pr=${prNumber} thread=${threadId} -->`;
 }
 
+/**
+ * Neutralizes any `<!-- pr-truce:... -->` marker inside untrusted text (e.g. a review comment quoted
+ * into a defer issue) so it can never be mistaken for a marker PR Truce wrote itself.
+ */
+export function neutralizePrTruceMarkers(text: string): string {
+  return text.replace(/<!--(\s*pr-truce:)/gi, "&lt;!--$1");
+}
+
 export function stripQuotedAndFenced(body: string): string {
   return body
     .replace(/```[\s\S]*?```/g, "")

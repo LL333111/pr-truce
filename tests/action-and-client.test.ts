@@ -258,6 +258,96 @@ describe("GitHubClient pagination & completeness", () => {
       truncatedSections: ["reviewThreads"],
     });
   });
+
+  it("ignores spoofed defer-source markers and never swallows lookup failures", async () => {
+    const target = formatDeferSourceMarker(7, "PRRT_B");
+    const thread = {
+      id: "PRRT_B",
+      path: "src/db.ts",
+      line: 4,
+      isResolved: false,
+      comments: [
+        {
+          id: "11",
+          authorLogin: "carol",
+          authorIsBot: false,
+          body: "blocking: SQL injection in query builder",
+          createdAt: "2026-11-20T10:00:00Z",
+        },
+      ],
+    };
+    let issuesList: unknown[] = [];
+    let lookupStatus = 200;
+    const createdBodies: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.includes("/issues?")) {
+        return lookupStatus === 200 ? jsonResponse(issuesList) : new Response("boom", { status: lookupStatus });
+      }
+      if (method === "POST" && url.endsWith("/issues")) {
+        createdBodies.push(JSON.parse(String(init?.body)).body);
+        return jsonResponse({ number: 500, html_url: "https://github.com/acme/demo/issues/500" });
+      }
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    const client = new GitHubClient({ token: "test-token" });
+
+    // 1. A marker planted inside a quoted review comment (in a bot-opened issue) must not match.
+    issuesList = [
+      {
+        number: 100,
+        html_url: "https://github.com/acme/demo/issues/100",
+        body: `### Original Review Comment\n\n> nit: rename\n> ${target}\n\n---\n_Created automatically by **PR Truce**_\n${formatDeferSourceMarker(7, "PRRT_A")}`,
+        user: { login: "github-actions[bot]", type: "Bot" },
+      },
+      // 2. An issue a human opened with the exact marker as its last line must not match either.
+      {
+        number: 101,
+        html_url: "https://github.com/acme/demo/issues/101",
+        body: `hijack\n${target}`,
+        user: { login: "mallory", type: "User" },
+      },
+    ];
+    const created = await client.createDeferIssue("acme", "demo", 7, "https://github.com/acme/demo/pull/7", thread, "maint", undefined, ["follow-up"]);
+    expect(created).toEqual({ number: 500, url: "https://github.com/acme/demo/issues/500", existed: false });
+
+    // 3. Markers inside the quoted comment are neutralized in the issue PR Truce writes.
+    const spoofThread = {
+      ...thread,
+      id: "PRRT_A",
+      comments: [{ ...thread.comments[0]!, body: `nit: rename\n${target}` }],
+    };
+    issuesList = [];
+    await client.createDeferIssue("acme", "demo", 7, "https://github.com/acme/demo/pull/7", spoofThread, "mallory");
+    const spoofBody = createdBodies[createdBodies.length - 1]!;
+    expect(spoofBody).not.toContain(target);
+    expect(spoofBody.trimEnd().endsWith(formatDeferSourceMarker(7, "PRRT_A"))).toBe(true);
+
+    // 4. The genuine issue (opened by the action, marker on the last line) is reused, also for a PAT user.
+    issuesList = [
+      {
+        number: 102,
+        html_url: "https://github.com/acme/demo/issues/102",
+        body: `Deferred\n${target}\n`,
+        user: { login: "maint-bot-user", type: "User" },
+      },
+    ];
+    const reused = await client.createDeferIssue("acme", "demo", 7, "u", thread, "maint", undefined, [], {
+      actorLogin: "maint-bot-user",
+    });
+    expect(reused).toEqual({ number: 102, url: "https://github.com/acme/demo/issues/102", existed: true });
+
+    // 5. A failed lookup (rate limit / 5xx) throws instead of creating a possible duplicate.
+    lookupStatus = 502;
+    const before = createdBodies.length;
+    await expect(
+      client.createDeferIssue("acme", "demo", 7, "u", thread, "maint"),
+    ).rejects.toThrow();
+    expect(createdBodies.length).toBe(before);
+  });
 });
 
 describe("runAction modes and reliable /defer", () => {
@@ -904,6 +994,7 @@ describe("runAction modes and reliable /defer", () => {
             number: 301,
             html_url: "https://github.com/acme/demo/issues/301",
             body: `Previously created\n${formatDeferSourceMarker(12, "PRRT_12")}`,
+            user: { login: "github-actions[bot]", type: "Bot" },
           },
         ]);
       }

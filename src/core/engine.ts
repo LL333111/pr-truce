@@ -259,19 +259,31 @@ export function evaluateConvergence(
     }
   }
 
+  // A CHANGES_REQUESTED review body is itself a must-fix item unless the same review also opened at
+  // least one blocking inline thread (then those threads carry the request, and counting the body
+  // too would double-count it). A review whose inline threads are all nits or awaiting confirmation
+  // must not let its body be dropped: that would pass the gate while changes are still requested.
+  const blockingThreadIds = new Set(
+    classifiedThreads
+      .filter((ct) => ct.severity === "blocking" || ct.isDeferred)
+      .map((ct) => ct.thread.id),
+  );
   const bodyOnlyChangeRequests = activeChangeRequests.filter((rev) => {
     if (rev.body.trim().length === 0) return false;
-    const revMs = toMs(rev.submittedAt);
     const revAuthorLower = rev.authorLogin.toLowerCase();
-    const hasInlineThread = pr.threads.some((t) => {
+    const revMs = toMs(rev.submittedAt);
+    const coveredByBlockingThread = pr.threads.some((t) => {
       const root = t.comments[0];
-      if (!root) return false;
+      if (!root || !blockingThreadIds.has(t.id)) return false;
+      if (root.reviewId) return root.reviewId === rev.id;
+      // Older snapshots without review ids: fall back to same author, created at or before submit.
       return (
         root.authorLogin.toLowerCase() === revAuthorLower &&
-        Math.abs(toMs(root.createdAt) - revMs) <= 60_000
+        toMs(root.createdAt) <= revMs + 60_000 &&
+        revMs - toMs(root.createdAt) <= 24 * 60 * 60_000
       );
     });
-    return !hasInlineThread;
+    return !coveredByBlockingThread;
   });
 
   // Compute Attention Set

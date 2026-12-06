@@ -43,6 +43,8 @@ export interface ThreadComment {
   createdAt: string; // ISO-8601
   url?: string;
   reviewState?: ReviewState;
+  /** Id of the review this comment was submitted with (same id space as ReviewSnapshot.id). */
+  reviewId?: string;
 }
 
 export interface ReviewThread {

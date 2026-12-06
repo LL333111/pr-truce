@@ -232,6 +232,7 @@ export async function runAction(): Promise<void> {
           requester,
           inspection.customTitle,
           config.defer.issue_labels,
+          { actorLogin: trustedActorLogin },
         );
 
         let resolved = false;
