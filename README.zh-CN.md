@@ -87,8 +87,6 @@ jobs:
 
 想一键生成？`npx pr-truce init` 会帮你写好 workflow 和带注释的 `.github/pr-truce.yml`（加 `--defer`、`--mode gate` 开启进阶功能）。
 
-**用 Copilot 代码审查？** GitHub 会扣住由 Copilot 触发的 workflow 运行，要有人点 *Approve and run workflows* 才会跑，所以 Copilot 审查完摘要不会自动刷新：Copilot 发完审查后评论 `/truce`（或批准那次被扣住的运行）即可。
-
 **准备好了就打开合并门禁**：在 `.github/pr-truce.yml` 设 `mode: gate`，取消 `checks: write` 的注释，并在分支保护规则里勾选 **`PR Truce Gate`**。Must fix 清单一清空它就通过，nit 没处理也不影响。
 
 ## 工作原理
