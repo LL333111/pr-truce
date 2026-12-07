@@ -9385,7 +9385,7 @@ function renderDashboard(state, config) {
 }
 
 // src/core/version.ts
-var PR_TRUCE_VERSION = "0.4.0";
+var PR_TRUCE_VERSION = "0.5.0";
 var DEFAULT_ACTION_REF = `v${PR_TRUCE_VERSION}`;
 
 // src/github/client.ts
