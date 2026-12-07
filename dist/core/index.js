@@ -9215,6 +9215,9 @@ function formatUtcTimestamp(iso) {
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
+function dashboardContentKey(body) {
+  return body.split(/\r?\n/).filter((line) => !line.startsWith("_Last checked:")).join("\n").trim();
+}
 function formatNextLine(state) {
   const { waitingOn, actors, nextActors, reason } = state.attention;
   const mentions = formatActorList(actors);
@@ -9955,6 +9958,9 @@ on:
     types: [created, edited]
   issue_comment:
     types: [created]
+  schedule:
+    - cron: "*/15 * * * *"   # keeps every summary fresh, fork PRs included
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -9963,7 +9969,7 @@ ${issuesLine}
 ${checksLine}
 
 concurrency:
-  group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
@@ -10081,6 +10087,7 @@ export {
   classifyThread,
   computeAttentionState,
   computeRoundMilestones,
+  dashboardContentKey,
   distillRulesFromPrs,
   evaluateConvergence,
   extractSummary,

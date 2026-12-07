@@ -9169,6 +9169,9 @@ function formatUtcTimestamp(iso) {
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
+function dashboardContentKey(body) {
+  return body.split(/\r?\n/).filter((line) => !line.startsWith("_Last checked:")).join("\n").trim();
+}
 function formatNextLine(state) {
   const { waitingOn, actors, nextActors, reason } = state.attention;
   const mentions = formatActorList(actors);
@@ -9909,6 +9912,9 @@ on:
     types: [created, edited]
   issue_comment:
     types: [created]
+  schedule:
+    - cron: "*/15 * * * *"   # keeps every summary fresh, fork PRs included
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -9917,7 +9923,7 @@ ${issuesLine}
 ${checksLine}
 
 concurrency:
-  group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-truce-\${{ github.event.pull_request.number || github.event.issue.number || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
@@ -10637,6 +10643,19 @@ var GitHubClient = class {
     return snapshot;
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
+  /** Open PRs, most recently updated first (for scheduled sweeps). */
+  async listOpenPullRequests(owner, repo, limit = 30) {
+    const out = [];
+    for (let page = 1; out.length < limit && page <= 10; page += 1) {
+      const items = await this.rest(
+        "GET",
+        `/repos/${owner}/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`
+      );
+      for (const item of items) out.push({ number: item.number, updatedAt: item.updated_at });
+      if (items.length < 100) break;
+    }
+    return out.slice(0, limit);
+  }
   async fetchRecentPullRequests(owner, repo, limit = 30) {
     if (this.token) {
       const results = [];
@@ -10757,6 +10776,9 @@ var GitHubClient = class {
         return Boolean(actorLower && c.user.login?.toLowerCase() === actorLower);
       });
       for (const existing of candidates) {
+        if (options.skipIfUnchanged && dashboardContentKey(existing.body ?? "") === dashboardContentKey(body)) {
+          return { id: existing.id, updated: false };
+        }
         try {
           await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
             body

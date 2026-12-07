@@ -127,11 +127,12 @@ export async function runAction(): Promise<void> {
     return;
   }
 
+  const isSweep = eventName === "schedule" || eventName === "workflow_dispatch";
   const prNumber: number | undefined = payload.pull_request?.number ?? payload.issue?.number;
   const repoFullName: string | undefined =
     payload.repository?.full_name ?? process.env.GITHUB_REPOSITORY;
 
-  if (!prNumber || !repoFullName || !repoFullName.includes("/")) {
+  if ((!isSweep && !prNumber) || !repoFullName || !repoFullName.includes("/")) {
     throw new Error(
       `Could not determine PR number (${prNumber}) or repository (${repoFullName}) from event '${eventName}'.`,
     );
@@ -139,13 +140,6 @@ export async function runAction(): Promise<void> {
 
   const [owner, repo] = repoFullName.split("/") as [string, string];
   const client = new GitHubClient({ token });
-
-  // Fetch PR snapshot first so config is read securely from the PR's base branch
-  let pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
-  if (pr.state !== "OPEN") {
-    console.log(`[pr-truce] Skipping PR #${pr.number} because state is ${pr.state}.`);
-    return;
-  }
 
   // The identity PR Truce posts as; only its own receipts are trusted. `GET /user` works for PATs,
   // but a GitHub App installation token gets 403, so App users name their bot via `bot-login`.
@@ -156,6 +150,105 @@ export async function runAction(): Promise<void> {
     console.warn(
       "[pr-truce] Could not determine the token's own login. If this is a GitHub App token, set the `bot-login` input (e.g. `my-app[bot]`) so PR Truce recognizes its own /defer receipts.",
     );
+  }
+
+  const ctx: RunContext = {
+    client,
+    owner,
+    repo,
+    configPath,
+    modeOverride,
+    maxRoundsOverride,
+    dryRun,
+    trustedActorLogin,
+  };
+
+  if (isSweep) {
+    await sweepOpenPullRequests(ctx, eventName);
+    return;
+  }
+
+  const result = await processPullRequest(ctx, prNumber!, {});
+  if (!result) return;
+  const { state, blockingCount } = result;
+
+  // Set GitHub Action outputs
+  setOutput("round", String(state.currentRound));
+  setOutput("blocking-count", String(blockingCount));
+  setOutput("needs-triage-count", String(state.unresolvedNeedsTriage.length));
+  setOutput("non-blocking-count", String(state.unresolvedNonBlocking.length));
+  setOutput("ai-suggestion-count", String(state.unresolvedAiSuggestions.length));
+  setOutput("circuit-breaker-tripped", String(state.circuitBreaker.tripped));
+  setOutput("gate-passed", String(state.gate.passed));
+  setOutput("waiting-on", state.attention.waitingOn);
+  setOutput("data-complete", String(state.completeness.complete));
+}
+
+interface RunContext {
+  client: GitHubClient;
+  owner: string;
+  repo: string;
+  configPath: string;
+  modeOverride: string;
+  maxRoundsOverride: string;
+  dryRun: boolean;
+  trustedActorLogin: string | undefined;
+}
+
+/**
+ * Scheduled / manual refresh of every recently active open PR. Runs in the base repository with a
+ * write token, so it also covers what event-triggered runs cannot post: fork PRs (read-only token)
+ * and reviews whose runs GitHub holds for approval (Copilot). Unchanged summaries are not re-edited.
+ */
+async function sweepOpenPullRequests(ctx: RunContext, eventName: string): Promise<void> {
+  const limit = Number.parseInt(getInput("sweep-limit", "30"), 10);
+  const hours = Number.parseFloat(getInput("sweep-hours", "6"));
+  if (!Number.isFinite(limit) || limit < 1) {
+    throw new Error(`Invalid action input 'sweep-limit': expected an integer >= 1.`);
+  }
+  if (!Number.isFinite(hours) || hours <= 0) {
+    throw new Error(`Invalid action input 'sweep-hours': expected a number > 0.`);
+  }
+  // A manual run refreshes every open PR (up to the limit); the schedule only recently active ones.
+  const cutoffMs = eventName === "workflow_dispatch" ? 0 : Date.now() - hours * 60 * 60 * 1000;
+
+  const open = await ctx.client.listOpenPullRequests(ctx.owner, ctx.repo, limit);
+  const targets = open.filter((p) => Date.parse(p.updatedAt) >= cutoffMs);
+  console.log(
+    `[pr-truce] Sweep (${eventName}): ${targets.length} of ${open.length} open PR(s) to refresh.`,
+  );
+
+  let refreshed = 0;
+  let failed = 0;
+  for (const target of targets) {
+    try {
+      const result = await processPullRequest(ctx, target.number, { skipIfUnchanged: true });
+      if (result) refreshed += 1;
+    } catch (err) {
+      failed += 1;
+      console.warn(
+        `[pr-truce] Sweep: PR #${target.number} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  setOutput("swept-count", String(refreshed));
+  if (failed > 0 && refreshed === 0) {
+    throw new Error(`Sweep failed for all ${failed} PR(s).`);
+  }
+}
+
+async function processPullRequest(
+  ctx: RunContext,
+  prNumber: number,
+  options: { skipIfUnchanged?: boolean },
+): Promise<{ state: ReturnType<typeof evaluateConvergence>; blockingCount: number } | null> {
+  const { client, owner, repo, configPath, modeOverride, maxRoundsOverride, dryRun, trustedActorLogin } = ctx;
+
+  // Fetch PR snapshot first so config is read securely from the PR's base branch
+  let pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
+  if (pr.state !== "OPEN") {
+    console.log(`[pr-truce] Skipping PR #${pr.number} because state is ${pr.state}.`);
+    return null;
   }
 
   const config = await loadTrustedConfig(
@@ -340,11 +433,12 @@ export async function runAction(): Promise<void> {
     await client
       .upsertStickyDashboard(owner, repo, prNumber, dashboardMarkdown, DASHBOARD_MARKER, {
         actorLogin: trustedActorLogin,
+        skipIfUnchanged: options.skipIfUnchanged,
       })
       .catch((err) => {
         if (isPermissionDeniedError(err)) {
           console.warn(
-            `[pr-truce] Sticky comment skipped (403 — fork PRs receive a read-only GITHUB_TOKEN): ${String(err)}`,
+            `[pr-truce] Sticky comment skipped (403 — fork PRs receive a read-only GITHUB_TOKEN; the scheduled run posts it): ${String(err)}`,
           );
           return;
         }
@@ -374,16 +468,7 @@ export async function runAction(): Promise<void> {
     }
   }
 
-  // Set GitHub Action outputs
-  setOutput("round", String(state.currentRound));
-  setOutput("blocking-count", String(blockingCount));
-  setOutput("needs-triage-count", String(state.unresolvedNeedsTriage.length));
-  setOutput("non-blocking-count", String(state.unresolvedNonBlocking.length));
-  setOutput("ai-suggestion-count", String(state.unresolvedAiSuggestions.length));
-  setOutput("circuit-breaker-tripped", String(state.circuitBreaker.tripped));
-  setOutput("gate-passed", String(state.gate.passed));
-  setOutput("waiting-on", state.attention.waitingOn);
-  setOutput("data-complete", String(state.completeness.complete));
+  return { state, blockingCount };
 }
 
 function canonicalPath(p: string): string {

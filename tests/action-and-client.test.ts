@@ -470,6 +470,79 @@ describe("runAction modes and reliable /defer", () => {
     };
   }
 
+  it("sweeps recently updated open PRs on schedule and leaves unchanged summaries alone", async () => {
+    const outputPath = setupActionEnv("schedule", { schedule: "*/15 * * * *", repository: { full_name: "acme/demo" } });
+    const now = Date.now();
+    let existingComments: Array<{ id: number; body: string; user: { login: string; type: string } }> = [];
+    const requests: Array<{ method: string; url: string; body?: string }> = [];
+    let snapshots = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/graphql")) {
+        snapshots += 1;
+        return jsonResponse(makePrGraphQl([{ id: 101, login: "bob", body: "blocking: guard null payload" }]));
+      }
+      requests.push({ method, url, body: init?.body ? String(init.body) : undefined });
+      if (url.includes("/pulls?state=open")) {
+        return jsonResponse([
+          { number: 12, updated_at: new Date(now - 30 * 60 * 1000).toISOString() },
+          { number: 13, updated_at: new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString() },
+        ]);
+      }
+      if (method === "GET" && url.includes("/issues/12/comments")) return jsonResponse(existingComments);
+      if (method === "GET") return jsonResponse([]);
+      return jsonResponse({ id: 777 });
+    }) as typeof fetch;
+
+    // 1. Only the PR active in the last 6h is refreshed; its summary is created.
+    await runAction();
+    expect(snapshots).toBe(1);
+    const posted = requests.find((r) => r.method === "POST" && r.url.endsWith("/issues/12/comments"));
+    expect(posted).toBeDefined();
+    expect(readFileSync(outputPath, "utf8")).toContain("swept-count=1");
+
+    // 2. Same content with an older timestamp -> no edit.
+    const body = JSON.parse(posted!.body!).body as string;
+    existingComments = [
+      { id: 55, body: body.replace(/_Last checked: [^·]*/, "_Last checked: 2026-01-01 00:00 UTC "), user: { login: "github-actions[bot]", type: "Bot" } },
+    ];
+    requests.length = 0;
+    await runAction();
+    expect(requests.some((r) => r.method === "PATCH")).toBe(false);
+
+    // 3. Changed content -> edited in place.
+    existingComments = [{ id: 55, body: "<!-- pr-truce:dashboard -->\nold", user: { login: "github-actions[bot]", type: "Bot" } }];
+    requests.length = 0;
+    await runAction();
+    expect(requests.some((r) => r.method === "PATCH" && r.url.endsWith("/issues/comments/55"))).toBe(true);
+  });
+
+  it("refreshes every open PR on a manual workflow_dispatch run", async () => {
+    setupActionEnv("workflow_dispatch", { repository: { full_name: "acme/demo" } });
+    let snapshots = 0;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/graphql")) {
+        snapshots += 1;
+        return jsonResponse(makePrGraphQl([{ id: 101, login: "bob", body: "nit: spacing" }]));
+      }
+      if (url.includes("/pulls?state=open")) {
+        return jsonResponse([
+          { number: 12, updated_at: "2026-01-01T00:00:00Z" },
+          { number: 13, updated_at: "2025-06-01T00:00:00Z" },
+        ]);
+      }
+      if (method === "GET") return jsonResponse([]);
+      return jsonResponse({ id: 777 });
+    }) as typeof fetch;
+
+    await runAction();
+    expect(snapshots).toBe(2);
+  });
+
   it("updates only the sticky comment in default summary mode (no Check Run or label)", async () => {
     const outputPath = setupActionEnv("issue_comment", {
       action: "created",

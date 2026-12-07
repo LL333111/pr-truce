@@ -24,6 +24,14 @@ inputs:
   bot-login:
     description: "Login PR Truce posts as when github-token is a GitHub App token (e.g. 'my-app[bot]'). Needed so it recognizes its own /defer receipts; not needed for GITHUB_TOKEN or a PAT."
     required: false
+  sweep-hours:
+    description: "Scheduled runs refresh open PRs updated within this many hours (manual workflow_dispatch runs refresh all open PRs)."
+    required: false
+    default: "6"
+  sweep-limit:
+    description: "Most open PRs a scheduled or manual sweep refreshes."
+    required: false
+    default: "30"
   dry-run:
     description: "If 'true', compute and log the convergence dashboard without mutating GitHub."
     required: false
@@ -48,6 +56,8 @@ outputs:
     description: "Who currently owns the next action ('author', 'reviewer', 'ready', or 'draft')."
   data-complete:
     description: "Whether the PR snapshot was fetched without API truncation ('true' or 'false')."
+  swept-count:
+    description: "Scheduled / manual runs only: number of open PRs refreshed."
 
 runs:
   using: "node24"

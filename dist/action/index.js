@@ -9197,6 +9197,9 @@ function formatUtcTimestamp(iso) {
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
+function dashboardContentKey(body) {
+  return body.split(/\r?\n/).filter((line) => !line.startsWith("_Last checked:")).join("\n").trim();
+}
 function formatNextLine(state) {
   const { waitingOn, actors, nextActors, reason } = state.attention;
   const mentions = formatActorList(actors);
@@ -9998,6 +10001,19 @@ var GitHubClient = class {
     return snapshot;
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
+  /** Open PRs, most recently updated first (for scheduled sweeps). */
+  async listOpenPullRequests(owner, repo, limit = 30) {
+    const out = [];
+    for (let page = 1; out.length < limit && page <= 10; page += 1) {
+      const items = await this.rest(
+        "GET",
+        `/repos/${owner}/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`
+      );
+      for (const item of items) out.push({ number: item.number, updatedAt: item.updated_at });
+      if (items.length < 100) break;
+    }
+    return out.slice(0, limit);
+  }
   async fetchRecentPullRequests(owner, repo, limit = 30) {
     if (this.token) {
       const results = [];
@@ -10118,6 +10134,9 @@ var GitHubClient = class {
         return Boolean(actorLower && c.user.login?.toLowerCase() === actorLower);
       });
       for (const existing of candidates) {
+        if (options.skipIfUnchanged && dashboardContentKey(existing.body ?? "") === dashboardContentKey(body)) {
+          return { id: existing.id, updated: false };
+        }
         try {
           await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
             body
@@ -10370,26 +10389,89 @@ async function runAction() {
     console.log("[pr-truce] Skipping non-PR issue comment.");
     return;
   }
+  const isSweep = eventName === "schedule" || eventName === "workflow_dispatch";
   const prNumber = payload.pull_request?.number ?? payload.issue?.number;
   const repoFullName = payload.repository?.full_name ?? process.env.GITHUB_REPOSITORY;
-  if (!prNumber || !repoFullName || !repoFullName.includes("/")) {
+  if (!isSweep && !prNumber || !repoFullName || !repoFullName.includes("/")) {
     throw new Error(
       `Could not determine PR number (${prNumber}) or repository (${repoFullName}) from event '${eventName}'.`
     );
   }
   const [owner, repo] = repoFullName.split("/");
   const client = new GitHubClient({ token });
-  let pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
-  if (pr.state !== "OPEN") {
-    console.log(`[pr-truce] Skipping PR #${pr.number} because state is ${pr.state}.`);
-    return;
-  }
   const botLoginInput = getInput("bot-login").trim();
   const trustedActorLogin = botLoginInput || await client.fetchViewerLogin().catch(() => void 0);
   if (!trustedActorLogin && token && token !== process.env.GITHUB_TOKEN) {
     console.warn(
       "[pr-truce] Could not determine the token's own login. If this is a GitHub App token, set the `bot-login` input (e.g. `my-app[bot]`) so PR Truce recognizes its own /defer receipts."
     );
+  }
+  const ctx = {
+    client,
+    owner,
+    repo,
+    configPath,
+    modeOverride,
+    maxRoundsOverride,
+    dryRun,
+    trustedActorLogin
+  };
+  if (isSweep) {
+    await sweepOpenPullRequests(ctx, eventName);
+    return;
+  }
+  const result = await processPullRequest(ctx, prNumber, {});
+  if (!result) return;
+  const { state, blockingCount } = result;
+  setOutput("round", String(state.currentRound));
+  setOutput("blocking-count", String(blockingCount));
+  setOutput("needs-triage-count", String(state.unresolvedNeedsTriage.length));
+  setOutput("non-blocking-count", String(state.unresolvedNonBlocking.length));
+  setOutput("ai-suggestion-count", String(state.unresolvedAiSuggestions.length));
+  setOutput("circuit-breaker-tripped", String(state.circuitBreaker.tripped));
+  setOutput("gate-passed", String(state.gate.passed));
+  setOutput("waiting-on", state.attention.waitingOn);
+  setOutput("data-complete", String(state.completeness.complete));
+}
+async function sweepOpenPullRequests(ctx, eventName) {
+  const limit = Number.parseInt(getInput("sweep-limit", "30"), 10);
+  const hours = Number.parseFloat(getInput("sweep-hours", "6"));
+  if (!Number.isFinite(limit) || limit < 1) {
+    throw new Error(`Invalid action input 'sweep-limit': expected an integer >= 1.`);
+  }
+  if (!Number.isFinite(hours) || hours <= 0) {
+    throw new Error(`Invalid action input 'sweep-hours': expected a number > 0.`);
+  }
+  const cutoffMs = eventName === "workflow_dispatch" ? 0 : Date.now() - hours * 60 * 60 * 1e3;
+  const open = await ctx.client.listOpenPullRequests(ctx.owner, ctx.repo, limit);
+  const targets = open.filter((p) => Date.parse(p.updatedAt) >= cutoffMs);
+  console.log(
+    `[pr-truce] Sweep (${eventName}): ${targets.length} of ${open.length} open PR(s) to refresh.`
+  );
+  let refreshed = 0;
+  let failed = 0;
+  for (const target of targets) {
+    try {
+      const result = await processPullRequest(ctx, target.number, { skipIfUnchanged: true });
+      if (result) refreshed += 1;
+    } catch (err) {
+      failed += 1;
+      console.warn(
+        `[pr-truce] Sweep: PR #${target.number} failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+  setOutput("swept-count", String(refreshed));
+  if (failed > 0 && refreshed === 0) {
+    throw new Error(`Sweep failed for all ${failed} PR(s).`);
+  }
+}
+async function processPullRequest(ctx, prNumber, options) {
+  const { client, owner, repo, configPath, modeOverride, maxRoundsOverride, dryRun, trustedActorLogin } = ctx;
+  let pr = await client.fetchPullRequestSnapshot(owner, repo, prNumber);
+  if (pr.state !== "OPEN") {
+    console.log(`[pr-truce] Skipping PR #${pr.number} because state is ${pr.state}.`);
+    return null;
   }
   const config = await loadTrustedConfig(
     client,
@@ -10530,11 +10612,12 @@ Could not create follow-up issue (${errMsg}).${permHint} This item remains activ
       });
     }
     await client.upsertStickyDashboard(owner, repo, prNumber, dashboardMarkdown, DASHBOARD_MARKER, {
-      actorLogin: trustedActorLogin
+      actorLogin: trustedActorLogin,
+      skipIfUnchanged: options.skipIfUnchanged
     }).catch((err) => {
       if (isPermissionDeniedError(err)) {
         console.warn(
-          `[pr-truce] Sticky comment skipped (403 \u2014 fork PRs receive a read-only GITHUB_TOKEN): ${String(err)}`
+          `[pr-truce] Sticky comment skipped (403 \u2014 fork PRs receive a read-only GITHUB_TOKEN; the scheduled run posts it): ${String(err)}`
         );
         return;
       }
@@ -10559,15 +10642,7 @@ Could not create follow-up issue (${errMsg}).${permHint} This item remains activ
       });
     }
   }
-  setOutput("round", String(state.currentRound));
-  setOutput("blocking-count", String(blockingCount));
-  setOutput("needs-triage-count", String(state.unresolvedNeedsTriage.length));
-  setOutput("non-blocking-count", String(state.unresolvedNonBlocking.length));
-  setOutput("ai-suggestion-count", String(state.unresolvedAiSuggestions.length));
-  setOutput("circuit-breaker-tripped", String(state.circuitBreaker.tripped));
-  setOutput("gate-passed", String(state.gate.passed));
-  setOutput("waiting-on", state.attention.waitingOn);
-  setOutput("data-complete", String(state.completeness.complete));
+  return { state, blockingCount };
 }
 function canonicalPath(p) {
   try {

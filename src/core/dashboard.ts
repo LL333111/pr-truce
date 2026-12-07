@@ -27,6 +27,15 @@ function formatUtcTimestamp(iso: string): string {
   return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
+/** A summary's content without its "Last checked" line, to tell whether a refresh changes anything. */
+export function dashboardContentKey(body: string): string {
+  return body
+    .split(/\r?\n/)
+    .filter((line) => !line.startsWith("_Last checked:"))
+    .join("\n")
+    .trim();
+}
+
 function formatNextLine(state: ConvergenceState): string {
   const { waitingOn, actors, nextActors, reason } = state.attention;
   const mentions = formatActorList(actors);

@@ -61,6 +61,9 @@ on:
     types: [created, edited]
   issue_comment:
     types: [created]
+  schedule:
+    - cron: "*/15 * * * *"   # keeps every summary fresh, fork PRs included
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -69,7 +72,7 @@ permissions:
   # checks: write   # 启用 PR Truce Gate 合并检查（mode: gate）
 
 concurrency:
-  group: pr-truce-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-truce-${{ github.event.pull_request.number || github.event.issue.number || 'sweep' }}
   cancel-in-progress: false
 
 jobs:

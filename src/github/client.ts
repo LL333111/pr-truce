@@ -13,6 +13,7 @@ import {
   formatDeferSourceMarker,
   neutralizePrTruceMarkers,
 } from "../core/classifier.js";
+import { dashboardContentKey } from "../core/dashboard.js";
 import { PR_TRUCE_VERSION } from "../core/version.js";
 
 export interface GitHubClientOptions {
@@ -728,6 +729,24 @@ export class GitHubClient {
   }
   /* eslint-enable @typescript-eslint/no-explicit-any */
 
+  /** Open PRs, most recently updated first (for scheduled sweeps). */
+  async listOpenPullRequests(
+    owner: string,
+    repo: string,
+    limit = 30,
+  ): Promise<Array<{ number: number; updatedAt: string }>> {
+    const out: Array<{ number: number; updatedAt: string }> = [];
+    for (let page = 1; out.length < limit && page <= 10; page += 1) {
+      const items = await this.rest<Array<{ number: number; updated_at: string }>>(
+        "GET",
+        `/repos/${owner}/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`,
+      );
+      for (const item of items) out.push({ number: item.number, updatedAt: item.updated_at });
+      if (items.length < 100) break;
+    }
+    return out.slice(0, limit);
+  }
+
   async fetchRecentPullRequests(
     owner: string,
     repo: string,
@@ -873,7 +892,7 @@ export class GitHubClient {
     prNumber: number,
     body: string,
     marker: string,
-    options: { actorLogin?: string } = {},
+    options: { actorLogin?: string; skipIfUnchanged?: boolean } = {},
   ): Promise<{ id: number; updated: boolean }> {
     const MAX_COMMENT_PAGES = 15;
     const actorLower = options.actorLogin?.toLowerCase();
@@ -894,6 +913,13 @@ export class GitHubClient {
       });
 
       for (const existing of candidates) {
+        // Scheduled sweeps leave an up-to-date summary alone (only its timestamp would change).
+        if (
+          options.skipIfUnchanged &&
+          dashboardContentKey(existing.body ?? "") === dashboardContentKey(body)
+        ) {
+          return { id: existing.id, updated: false };
+        }
         try {
           await this.rest("PATCH", `/repos/${owner}/${repo}/issues/comments/${existing.id}`, {
             body,
